@@ -91,7 +91,6 @@ export default defineConfig({
 							label: 'Từ điển thuật ngữ',
 							translations: { en: 'Core Glossary' },
 							slug: 'start-here/glossary',
-							badge: { text: 'Mới', variant: 'success' },
 						},
 					],
 				},
