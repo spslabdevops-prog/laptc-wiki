@@ -1,0 +1,24 @@
+---
+title: Cheatsheets tra cứu nhanh
+description: Tổng hợp các bảng lệnh và snippet cấu hình mẫu giúp bạn tra cứu tức thì trong quá trình vận hành.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <LinkCard
+    title="Cheatsheet: Linux CLI, Systemd & Networking"
+    description="Bảng lệnh điều hướng file, chmod/chown, journalctl, free/df/du, dig, curl, ss và ufw."
+    href="/cheatsheets/linux-and-networking/"
+  />
+  <LinkCard
+    title="Cheatsheet: Docker, Compose, Nginx & Caddy"
+    description="Lệnh Docker/Compose hàng ngày, dọn dẹp build cache và cấu hình mẫu Reverse Proxy."
+    href="/cheatsheets/docker-and-nginx/"
+  />
+  <LinkCard
+    title="Từ điển thuật ngữ SysAdmin & DevOps"
+    description="Giải thích ngắn gọn hơn 30 thuật ngữ cốt lõi từ Kernel, CIDR, TLS đến Idempotency."
+    href="/start-here/glossary/"
+  />
+</CardGrid>

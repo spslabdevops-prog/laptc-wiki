@@ -1,0 +1,21 @@
+---
+title: 03. Web Server & Reverse Proxy
+description: Hướng dẫn triển khai Nginx, Caddy, Reverse Proxy, HTTPS/TLS tự động và xử lý lỗi 502/504.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Học cách đặt Reverse Proxy ở cổng `80/443` để định tuyến nhiều tên miền, cấp chứng chỉ SSL tự động và bảo vệ ứng dụng backend phía sau.
+
+<CardGrid>
+  <LinkCard
+    title="Nginx, Caddy, Reverse Proxy & HTTPS/TLS"
+    description="Hiểu TLS Termination, Virtual Host, so sánh cấu hình Nginx vs Caddy và cách xử lý lỗi 502/504."
+    href="/web-server/nginx-reverse-proxy-ssl/"
+  />
+  <LinkCard
+    title="Case Study: Kiến trúc vận hành wiki.laptc.cloud"
+    description="Xem cách Caddy Reverse Proxy và Nginx trong Docker phối hợp phục vụ chính trang wiki này."
+    href="/labs/case-study-wiki-laptc-cloud/"
+  />
+</CardGrid>

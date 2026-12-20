@@ -1,0 +1,133 @@
+---
+title: "Git cho vận hành & Pipeline CI/CD với GitHub Actions"
+description: Dùng Git làm nguồn sự thật duy nhất cho hạ tầng và thiết lập pipeline CI/CD đầu tiên bằng GitHub Actions để tự động kiểm tra, build và deploy.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="20 phút"
+  prerequisites={["Docker cơ bản & Viết Multi-stage Dockerfile"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Khi vận hành thủ công, mỗi lần sửa code hay sửa file cấu hình Nginx bạn lại phải SSH vào server, chạy tay từng lệnh test, build rồi restart. Chỉ cần một lần quên chạy kiểm tra hoặc chép thiếu file là website lỗi ngay trên môi trường thật.
+
+**Git + CI/CD** giúp mọi thay đổi đều có lịch sử rõ ràng (*ai sửa, sửa lúc nào, sửa dòng nào*), tự động kiểm tra lỗi trước khi gộp code và lặp lại quy trình build/deploy giống hệt nhau 100% mỗi lần.
+
+## 2. Khái niệm cốt lõi
+
+### Phân biệt nhanh CI và CD
+
+- **CI (Continuous Integration — Tích hợp liên tục)**: Mỗi khi bạn đẩy code lên nhánh hoặc mở Pull Request, hệ thống tự động chạy test, kiểm tra cú pháp (lint/typecheck) và thử build để đảm bảo code mới không làm hỏng hệ thống.
+- **CD (Continuous Delivery / Deployment — Chuyển giao / Triển khai liên tục)**: Sau khi CI vượt qua ở nhánh chính (`main`), hệ thống tự động đóng gói thành phẩm (ví dụ push Docker image lên GHCR) hoặc triển khai thẳng lên server.
+
+```mermaid
+flowchart LR
+    DEV["Developer / SysAdmin"] -->|"git push"| GH["GitHub Repository"]
+    GH -->|"Kích hoạt Workflow"| CI["CI: Lint, Typecheck & Test"]
+    CI -->|"Pass"| BUILD["Build Artifact / Docker Image"]
+    BUILD -->|"CD (nhánh main)"| VPS["Deploy lên VPS / Cloud"]
+```
+
+### Git Workflow gọn nhẹ cho đội nhỏ & cá nhân
+
+1. Nhánh `main` luôn là phiên bản sạch, chạy ổn định.
+2. Khi làm tính năng mới hoặc thêm cụm bài viết mới, tạo nhánh riêng: `git checkout -b feat/add-docker-docs`.
+3. Kiểm tra kỹ thay đổi trước khi commit bằng `git status` và `git diff`.
+4. Mở Pull Request vào `main`, chờ CI báo xanh rồi mới merge.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Tạo pipeline CI đầu tiên với GitHub Actions
+
+Trong dự án của bạn, tạo thư mục `.github/workflows/` và thêm file `ci.yml`:
+
+```yaml
+name: Build and Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and Build site
+        run: |
+          npx astro check
+          npm run build
+
+      - name: Test Docker image build
+        run: docker build -t laptc-wiki:ci .
+```
+
+Giải thích các phần chính trong file YAML:
+- `on: push / pull_request`: Quy định sự kiện nào sẽ kích hoạt pipeline (khi đẩy thẳng lên `main` hoặc khi có PR nhắm vào `main`).
+- `runs-on: ubuntu-latest`: GitHub cấp miễn phí một máy ảo Ubuntu sạch để chạy các bước kiểm tra.
+- `npm ci`: Cài chính xác các phiên bản thư viện khóa trong `package-lock.json` (nhanh và ổn định hơn `npm install` trong CI).
+- Bước cuối chạy `docker build`: Đảm bảo `Dockerfile` không bị lỗi mỗi khi bạn thêm/xóa file hay nâng cấp Node version.
+
+### Bước 2: Quy trình Git cơ bản khi quản lý cấu hình hạ tầng
+
+```bash
+# Kiểm tra file nào vừa sửa và nội dung thay đổi chi tiết
+git status
+git diff
+
+# Thêm file vào vùng chuẩn bị (staging) và ghi nhận lịch sử rõ nghĩa
+git add astro.config.mjs src/
+git commit -m "docs: add CI/CD guide and GitHub Actions workflow"
+
+# Đẩy nhánh lên GitHub để CI chạy kiểm tra
+git push -u origin feat/add-cicd-guide
+```
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Commit nhầm file `.env`, API key hoặc SSH Private Key lên Git**: Ngay cả khi bạn xóa ở commit sau, khóa bí mật vẫn nằm vĩnh viễn trong `git log`! Hãy luôn thêm `.env`, `*.pem`, `*.key` vào `.gitignore` từ ngày đầu tiên, và dùng **GitHub Secrets** để lưu mật khẩu/SSH key cho CD.
+- **Pipeline chạy `npm install` thay vì `npm ci`**: Có thể vô tình cài lệch version phụ thuộc giữa máy local và môi trường CI.
+- **Không đặt `timeout-minutes` cho job có SSH/script dài**: Nếu một script treo trên server từ xa, job có thể chờ tới 6 tiếng mặc định trước khi tự ngắt.
+
+<Aside type="note" title="Khi nào cần tự động CD lên VPS?">
+Với dự án cá nhân ở giai đoạn đầu, dùng CI để kiểm tra build xanh + deploy chủ động bằng lệnh thủ công giúp bạn kiểm soát hoàn toàn mọi thay đổi trên VPS. Khi số lần deploy mỗi ngày tăng lên, bạn chỉ cần nối thêm một job <code>deploy</code> dùng SSH hoặc Docker Registry (GHCR) vào chính file workflow này.
+</Aside>
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Git lưu lại lịch sử thay đổi để bạn dễ dàng khôi phục (*rollback*) khi có sự cố, còn GitHub Actions giúp tự động hóa bước kiểm tra và đóng gói trước khi đưa sản phẩm ra phục vụ người dùng.
+
+<LabChecklist
+  id="cicd-git-and-github-actions"
+  title="Checklist thực hành Git & CI/CD"
+  lang="vi"
+  items={[
+    "Phân biệt được mục đích của CI (kiểm tra, build) và CD (đóng gói, triển khai)",
+    "Kiểm tra .gitignore chắc chắn đã loại trừ .env, node_modules và private keys",
+    "Đọc hiểu cấu trúc cơ bản của một file .github/workflows/ci.yml",
+    "Biết dùng git diff trước khi commit để tránh đẩy nhầm cấu hình nhạy cảm"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 06: Cloud VPS, Nhập môn IaC & Chiến lược Backup 3-2-1](/cloud-iac/vps-backup-and-iac/)

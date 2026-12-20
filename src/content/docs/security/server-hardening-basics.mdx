@@ -1,0 +1,130 @@
+---
+title: "Checklist 15 phút bảo vệ VPS Linux mới (Security Hygiene)"
+description: Áp dụng các nguyên tắc bảo mật cơ bản ngay sau khi khởi tạo VPS mới — SSH Key-only, user sudo, ufw, Fail2ban, tự động vá lỗi và bảo vệ Secrets.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="20 phút"
+  prerequisites={["Quản lý User, Group & Phân quyền Linux", "SSH Key, SSH Config & Tường lửa ufw"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Một VPS mới gắn Public IP vừa bật lên chưa đầy vài phút sẽ bắt đầu nhận hàng trăm lượt quét cổng tự động từ các botnet khắp thế giới — thử đăng nhập `root` bằng danh sách mật khẩu phổ biến, quét cổng `3306`/`5432`/`6379`, hoặc tìm file `.env` bị lộ.
+
+Bạn không cần phải là chuyên gia an ninh mạng mới bảo vệ được server cá nhân: chỉ cần thực hiện đúng **checklist 15 phút vệ sinh bảo mật cơ bản (*Security Hygiene*)** dưới đây.
+
+## 2. Khái niệm cốt lõi: Phòng thủ nhiều lớp (*Defense in Depth*)
+
+Không dựa vào duy nhất một chốt chặn. Nếu một lớp bị sơ hở, các lớp còn lại vẫn bảo vệ hệ thống:
+
+```mermaid
+flowchart LR
+    ATK["Lưu lượng Internet"] --> L1["Lớp 1: Firewall (ufw chỉ mở 22, 80, 443)"]
+    L1 --> L2["Lớp 2: Fail2ban (Chặn IP dò mật khẩu/quét lỗi)"]
+    L2 --> L3["Lớp 3: SSH Hardening (Chỉ dùng Key, tắt root & password)"]
+    L3 --> L4["Lớp 4: OS & App (User sudo, Auto Patch, Secrets .env 600)"]
+```
+
+## 3. Thực hành từng bước
+
+### Bước 1: Tạo user thường có quyền `sudo` và chép SSH Key
+
+Khi mới tạo VPS với quyền `root`, hãy tạo ngay một tài khoản quản trị riêng (ví dụ `lapadmin`):
+
+```bash
+adduser lapadmin
+usermod -aG sudo lapadmin
+
+# Sao chép authorized_keys từ root sang user mới
+mkdir -p /home/lapadmin/.ssh
+cp /root/.ssh/authorized_keys /home/lapadmin/.ssh/
+chown -R lapadmin:lapadmin /home/lapadmin/.ssh
+chmod 700 /home/lapadmin/.ssh
+chmod 600 /home/lapadmin/.ssh/authorized_keys
+```
+
+<Aside type="caution" title="Kiểm chứng đăng nhập thành công TRƯỚC khi khóa root">
+Hãy mở một cửa sổ terminal **mới** (giữ nguyên cửa sổ `root` hiện tại) và thử đăng nhập bằng user mới `ssh lapadmin@<IP_VPS>` kèm chạy `sudo whoami`. Chỉ khi thấy trả về `root` mới làm tiếp Bước 2!
+</Aside>
+
+### Bước 2: Khóa đăng nhập bằng mật khẩu và tắt login `root` qua SSH
+
+Kiểm tra hoặc tạo file drop-in `/etc/ssh/sshd_config.d/99-hardening.conf` (trên Ubuntu 22.04/24.04):
+
+```text
+PermitRootLogin no
+PasswordAuthentication no
+PubkeyAuthentication yes
+KbdInteractiveAuthentication no
+X11Forwarding no
+```
+
+Kiểm tra cú pháp cấu hình SSH trước khi reload:
+
+```bash
+sudo sshd -t
+sudo systemctl reload ssh
+```
+
+### Bước 3: Bật tường lửa `ufw` & cài `Fail2ban` chống brute-force
+
+```bash
+# Cài tường lửa và Fail2ban
+sudo apt update && sudo apt install -y ufw fail2ban
+
+# Thiết lập ufw (luôn mở SSH trước!)
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow OpenSSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw enable
+
+# Kích hoạt Fail2ban (mặc định bảo vệ sshd ngay khi cài trên Ubuntu)
+sudo systemctl enable --now fail2ban
+sudo fail2ban-client status sshd
+```
+
+### Bước 4: Bật cập nhật bản vá bảo mật tự động
+
+```bash
+sudo apt install -y unattended-upgrades
+sudo dpkg-reconfigure -plow unattended-upgrades
+```
+
+### Bước 5: Bảo vệ Secrets & cấu hình Reverse Proxy
+
+- **Quyền file `.env`**: Luôn đặt `chmod 600 .env` và không bao giờ đưa `.env` vào Git.
+- **Không mở Database ra `0.0.0.0`**: PostgreSQL (`5432`), MariaDB (`3306`), Redis (`6379`) chỉ nên chạy trong Docker network nội bộ hoặc bind `127.0.0.1`.
+- **Chặn truy cập các đường dẫn nhạy cảm ở Reverse Proxy**: Trong Caddy/Nginx, trả ngay `403 Access Denied` cho các request quét `/.env`, `/.git`, `*.sql`, `*.bak`.
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Tắt `PasswordAuthentication no` trước khi kiểm tra SSH Key hoạt động**: Tự khóa mình khỏi VPS. Luôn giữ sẵn một session SSH cũ đang mở khi test thay đổi cấu hình SSH!
+- **Quên kiểm tra `cloud-init` ghi đè cấu hình SSH trên Ubuntu**: Trên một số cloud VPS, file `/etc/ssh/sshd_config.d/50-cloud-init.conf` đặt `PasswordAuthentication yes`. Đặt tên file của bạn có số ưu tiên cao hơn hoặc kiểm tra kết quả cuối cùng bằng `sudo sshd -T | grep -E "permitrootlogin|passwordauthentication"`.
+- **Chạy mọi container Docker với cổng `0.0.0.0` (mặc định `-p 8080:80`)**: Như đã lưu ý ở bài Firewall, Docker có thể đi vòng qua `ufw`. Hãy luôn dùng `-p 127.0.0.1:8080:80` cho các container nằm sau Reverse Proxy.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Bảo vệ một VPS mới chỉ mất khoảng 15 phút nhưng loại bỏ được đại đa số rủi ro bị dò mật khẩu, lộ file cấu hình hay tấn công vào các cổng dịch vụ nội bộ.
+
+<LabChecklist
+  id="security-server-hardening-basics"
+  title="Checklist 15 phút Hardening VPS Linux"
+  lang="vi"
+  items={[
+    "Tạo user thường có quyền sudo và kiểm chứng SSH Key hoạt động thành công",
+    "Tắt PermitRootLogin và PasswordAuthentication, xác minh bằng sudo sshd -t",
+    "Bật tường lửa ufw chỉ mở 22, 80, 443 và kích hoạt Fail2ban",
+    "Bật unattended-upgrades và đặt chmod 600 cho các file .env"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Tra cứu nhanh (Cheatsheets)](/cheatsheets/) hoặc thực hành [Mini-Labs & Case Study wiki.laptc.cloud](/labs/)!

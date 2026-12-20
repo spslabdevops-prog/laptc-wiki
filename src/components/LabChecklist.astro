@@ -1,0 +1,315 @@
+---
+interface Props {
+	id: string;
+	title?: string;
+	items: string[];
+	lang?: 'vi' | 'en';
+}
+
+const {
+	id,
+	items,
+	lang = 'vi',
+	title = lang === 'vi' ? 'Checklist tự kiểm tra' : 'Self-Check Lab Checklist',
+} = Astro.props;
+
+const t = {
+	vi: {
+		done: 'hoàn thành',
+		completeBadge: 'Hoàn thành!',
+		reset: 'Đặt lại',
+	},
+	en: {
+		done: 'completed',
+		completeBadge: 'Completed!',
+		reset: 'Reset',
+	},
+}[lang];
+---
+
+<section
+	class="laptc-checklist"
+	data-checklist-id={id}
+	data-done-label={t.done}
+	aria-label={title}
+>
+	<div class="laptc-checklist-header">
+		<div class="laptc-checklist-title-wrap">
+			<span class="laptc-checklist-icon" aria-hidden="true">✓</span>
+			<strong class="laptc-checklist-title">{title}</strong>
+			<span class="laptc-checklist-badge">{t.completeBadge}</span>
+		</div>
+		<div class="laptc-checklist-controls">
+			<span class="laptc-checklist-counter">0/{items.length} {t.done}</span>
+			<button type="button" class="laptc-checklist-reset">{t.reset}</button>
+		</div>
+	</div>
+
+	<div class="laptc-progress-track" aria-hidden="true">
+		<div class="laptc-progress-fill" style="width: 0%"></div>
+	</div>
+
+	<ul class="laptc-checklist-list">
+		{items.map((item, idx) => (
+			<li class="laptc-checklist-item">
+				<label class="laptc-checklist-label">
+					<input
+						type="checkbox"
+						class="laptc-checklist-input"
+						data-index={idx}
+					/>
+					<span class="laptc-checklist-text">{item}</span>
+				</label>
+			</li>
+		))}
+	</ul>
+</section>
+
+<script>
+	const STORAGE_PREFIX = 'laptc-wiki-lab:';
+
+	function initChecklists() {
+		document.querySelectorAll<HTMLElement>('.laptc-checklist').forEach((root) => {
+			if (root.dataset.initialized === 'true') return;
+			root.dataset.initialized = 'true';
+
+			const id = root.dataset.checklistId;
+			if (!id) return;
+
+			const storageKey = `${STORAGE_PREFIX}${id}`;
+			const doneLabel = root.dataset.doneLabel || 'completed';
+			const inputs = Array.from(root.querySelectorAll<HTMLInputElement>('.laptc-checklist-input'));
+			const counter = root.querySelector<HTMLElement>('.laptc-checklist-counter');
+			const fill = root.querySelector<HTMLElement>('.laptc-progress-fill');
+			const resetBtn = root.querySelector<HTMLButtonElement>('.laptc-checklist-reset');
+
+			const readState = (): boolean[] => {
+				try {
+					const raw = localStorage.getItem(storageKey);
+					if (!raw) return inputs.map(() => false);
+					const parsed = JSON.parse(raw);
+					if (Array.isArray(parsed)) {
+						return inputs.map((_, i) => Boolean(parsed[i]));
+					}
+				} catch {
+					// Ignore malformed storage values
+				}
+				return inputs.map(() => false);
+			};
+
+			const saveState = (state: boolean[]) => {
+				try {
+					localStorage.setItem(storageKey, JSON.stringify(state));
+				} catch {
+					// Ignore storage errors
+				}
+			};
+
+			const render = (state: boolean[]) => {
+				let completed = 0;
+				inputs.forEach((input, idx) => {
+					const checked = Boolean(state[idx]);
+					input.checked = checked;
+					if (checked) completed += 1;
+				});
+				const total = inputs.length;
+				const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+				if (counter) counter.textContent = `${completed}/${total} ${doneLabel}`;
+				if (fill) fill.style.width = `${pct}%`;
+				root.classList.toggle('is-complete', total > 0 && completed === total);
+			};
+
+			let state = readState();
+			render(state);
+
+			inputs.forEach((input, idx) => {
+				input.addEventListener('change', () => {
+					state[idx] = input.checked;
+					saveState(state);
+					render(state);
+				});
+			});
+
+			resetBtn?.addEventListener('click', () => {
+				state = inputs.map(() => false);
+				saveState(state);
+				render(state);
+			});
+		});
+	}
+
+	initChecklists();
+	document.addEventListener('astro:page-load', initChecklists);
+</script>
+
+<style>
+	.laptc-checklist {
+		margin-block: 1.75rem;
+		padding: 1.15rem 1.25rem;
+		border-radius: 0.75rem;
+		background: var(--laptc-surface);
+		border: 1px solid var(--laptc-border-strong);
+		transition: border-color 0.2s ease;
+	}
+
+	.laptc-checklist.is-complete {
+		border-color: var(--laptc-emerald-border);
+	}
+
+	.laptc-checklist-header {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		margin-bottom: 0.75rem;
+	}
+
+	.laptc-checklist-title-wrap {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+	}
+
+	.laptc-checklist-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.45rem;
+		height: 1.45rem;
+		border-radius: 0.4rem;
+		font-size: 0.85rem;
+		font-weight: 700;
+		background: var(--laptc-emerald-bg);
+		color: var(--laptc-emerald-text);
+		border: 1px solid var(--laptc-emerald-border);
+	}
+
+	.laptc-checklist-title {
+		font-size: 1rem;
+		color: var(--sl-color-white);
+	}
+
+	.laptc-checklist-badge {
+		display: none;
+		padding: 0.14rem 0.55rem;
+		border-radius: 9999px;
+		font-family: var(--sl-font-mono);
+		font-size: 0.72rem;
+		font-weight: 600;
+		background: var(--laptc-emerald-bg);
+		border: 1px solid var(--laptc-emerald-border);
+		color: var(--laptc-emerald-text);
+		animation: laptc-badge-pop 0.25s ease-out;
+	}
+
+	.laptc-checklist.is-complete .laptc-checklist-badge {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.laptc-checklist.is-complete {
+		box-shadow: 0 0 0 1px var(--laptc-emerald-border), 0 10px 28px -16px rgba(16, 185, 129, 0.4);
+	}
+
+	@keyframes laptc-badge-pop {
+		from {
+			opacity: 0;
+			transform: scale(0.9);
+		}
+		to {
+			opacity: 1;
+			transform: scale(1);
+		}
+	}
+
+	.laptc-checklist-controls {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		margin-top: 0 !important;
+	}
+
+	.laptc-checklist-counter {
+		font-family: var(--sl-font-mono);
+		font-size: 0.8rem;
+		color: var(--laptc-cyan-text);
+	}
+
+	.laptc-checklist-reset {
+		background: transparent;
+		border: 1px solid var(--laptc-border-strong);
+		color: var(--sl-color-gray-3);
+		border-radius: 0.4rem;
+		padding: 0.2rem 0.55rem;
+		font-size: 0.75rem;
+		cursor: pointer;
+		transition: color 0.15s ease, border-color 0.15s ease;
+	}
+
+	.laptc-checklist-reset:hover {
+		color: var(--sl-color-white);
+		border-color: var(--sl-color-accent);
+	}
+
+	.laptc-progress-track {
+		width: 100%;
+		height: 0.38rem;
+		border-radius: 9999px;
+		background: var(--laptc-border);
+		overflow: hidden;
+		margin-bottom: 0.9rem;
+	}
+
+	.laptc-progress-fill {
+		height: 100%;
+		background: linear-gradient(90deg, var(--sl-color-accent), var(--laptc-emerald));
+		transition: width 0.25s ease;
+	}
+
+	.laptc-checklist-list {
+		list-style: none !important;
+		padding-left: 0 !important;
+		margin: 0 !important;
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.laptc-checklist-item {
+		margin-top: 0 !important;
+	}
+
+	.laptc-checklist-label {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.65rem;
+		cursor: pointer;
+		padding: 0.35rem 0.45rem;
+		border-radius: 0.45rem;
+		transition: background 0.15s ease;
+	}
+
+	.laptc-checklist-label:hover {
+		background: var(--laptc-surface-elevated);
+	}
+
+	.laptc-checklist-input {
+		margin-top: 0.25rem;
+		width: 1rem;
+		height: 1rem;
+		accent-color: var(--laptc-emerald);
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+
+	.laptc-checklist-input:checked + .laptc-checklist-text {
+		color: var(--sl-color-gray-3);
+		text-decoration: line-through;
+	}
+
+	.laptc-checklist-text {
+		line-height: 1.5;
+		color: var(--sl-color-gray-1);
+	}
+</style>

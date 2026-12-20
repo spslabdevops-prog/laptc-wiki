@@ -1,0 +1,86 @@
+---
+title: "Lab 05 (Case Study): WordPress HTTP 500 Recovery — Truncated wp-config.php & Child Theme Mismatch"
+description: Minute-by-minute post-mortem of a production WordPress HTTP 500 caused by a 0-byte wp-config.php during bulk plugin deactivation, a secondary fatal error from an accidental child theme switch, and clean WP-CLI recovery.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 mins"
+  prerequisites={["Linux hosting administration & WP-CLI", "Apache/Nginx access log & PHP error log triage"]}
+  lang="en"
+/>
+
+## 1. Context & Cascading Outage Timeline
+
+A production WordPress + WooCommerce site (`44` active plugins, `15` intentionally inactive) suddenly crashed site-wide with **`HTTP 500`**. Inspecting the web root and probing with WP-CLI surfaced the immediate cause: **`wp-config.php` had been truncated to `0` bytes** at `08:40 +0700`, triggering a fatal `Call to undefined function wp()` in `wp-blog-header.php`:
+
+![0-byte wp-config.php check and fatal error in wp-blog-header.php](/images/incidents/2026-12-14/01-wp-config-empty-fatal-500.png)
+
+## 2. Log Correlation: `deactivate-multi` & Theme Dependency Fatal Error
+
+```mermaid
+flowchart LR
+    T1["08:39:39 · SSL plugin settings update"] --> T2["08:40:13 · Bulk action deactivate-multi=true"]
+    T2 --> E1["08:40:40 · Write interruption truncates wp-config.php to 0 bytes -> HTTP 500"]
+    E1 --> FIX1["08:53 · Restore wp-config.php (3325 bytes) + raise WP_MEMORY_LIMIT to 512M"]
+    FIX1 --> T3["08:55:00 · Accidental switch to WRONG_CHILD_THEME"]
+    T3 --> E2["Fatal: Class THEME_HELPER_CLASS not found in THEME_CORE_PLUGIN"]
+    E2 --> FINAL["Switch back to ORIGINAL_CHILD_THEME + 44 active plugins -> HTTP 200 (477144 bytes)"]
+```
+
+### Layer 1 (`08:40 +0700`): `wp-config.php` Truncated During Bulk Deactivation
+
+Correlating SSL access logs with `wp-admin/error_log` (`UTC = +07h` shifted) showed activity on `really-simple-security`, followed immediately by **`POST /wp-admin/plugins.php`** and **`GET /wp-admin/plugins.php?deactivate-multi=true`**. While multiple teardown hooks executed (`<PAYMENT_PLUGIN_A>` and `<PAYMENT_PLUGIN_B>` logging missing `<PAYMENT_CRON_TABLE>`), a concurrent write/fatal involving `wp-config.php` (`litespeed-cache` / `really-simple-ssl`) truncated the file to zero bytes:
+
+![Access log showing deactivate-multi at 08:40:13 and error_log from payment plugins](/images/incidents/2026-12-14/02-access-log-deactivate-multi.png)
+
+### Layer 2 (`08:55 +0700`): Child Theme Mismatch Fatal Error
+
+Shortly after initial restoration attempts, an accidental activation of `<WRONG_CHILD_THEME>` in `wp-admin/themes.php` caused `<THEME_CORE_PLUGIN>` (coupled to `<ORIGINAL_THEME>` / `<ORIGINAL_CHILD_THEME>` seen in pre-incident logs) to throw a fatal `Class '<THEME_HELPER_CLASS>' not found` error:
+
+![Fatal error caused by running THEME_CORE_PLUGIN under WRONG_CHILD_THEME](/images/incidents/2026-12-14/03-theme-mismatch-fatal.png)
+
+## 3. Clean Recovery via WP-CLI
+
+Instead of clicking blindly inside a failing dashboard, recovery was executed deterministically over SSH + WP-CLI:
+
+1. **Restore & validate `wp-config.php` (`3325` bytes)**: Verify DB connection prefixes (`<DB_PREFIX>_`) and increase `WP_MEMORY_LIMIT` from `128M` to **`512M`** to accommodate WooCommerce and Elementor safely.
+2. **Verify syntax (`php -l wp-config.php`) and DB connectivity**.
+3. **Re-enable only the exact `44` production plugins** (leaving the `15` previously disabled plugins untouched).
+4. **Restore `<ORIGINAL_CHILD_THEME>`**, clear page caches, and flush Elementor generated CSS.
+
+```bash
+php -l ~/public_html/wp-config.php
+wp db check
+wp theme activate <ORIGINAL_CHILD_THEME>
+wp plugin activate $(tr '\n' ' ' < /tmp/active_plugins_before_incident.txt)
+wp elementor flush-css
+```
+
+<Aside type="caution" title="Never use wp plugin activate --all">
+Running <code>--all</code> activates previously disabled plugins (all 15 inactive ones in this incident), risking secondary plugin conflicts or regression loops.
+</Aside>
+
+## 4. End-to-End Verification
+
+Post-recovery checks confirmed **`HTTP Status: 200`**, complete **`477144` bytes** HTML payload, zero `wp-die-message`, an intact `</html>` closing tag, and `HTTP 200` responses for stylesheet/script assets:
+
+![WP-CLI recovery activating 44 plugins, original child theme, and HTTP 200 HTML 477144 bytes](/images/incidents/2026-12-14/04-restore-and-verify.png)
+
+## 5. Prevention Checklist
+
+<LabChecklist
+  id="lab-05-case-study-wp-recovery-en"
+  title="WordPress Pre-Maintenance Safety Checklist"
+  lang="en"
+  items={[
+    "Snapshot wp-config.php and active plugin list (wp plugin list --status=active) before maintenance",
+    "Avoid deactivate-multi when plugins that rewrite wp-config.php (SSL/cache plugins) are selected",
+    "Verify theme-to-core-plugin dependencies before activating a different Child Theme",
+    "Harden wp-config.php permissions (440/640) and verify HTML completeness (</html>) rather than HTTP status alone"
+  ]}
+/>

@@ -1,0 +1,98 @@
+---
+title: "Lab 10 (Case Study): Lỗi Trắng trang WordPress (index.php 0 byte) do Webshell alzamir.php qua Filester"
+description: Truy vết sự cố WordPress trả HTTP 200 nhưng body 0 byte do webshell không xác thực alzamir.php được tải lên qua plugin Filester và bị IP ngoài ghi đè index.php về 0 byte; cô lập hiện vật, khôi phục index.php WP 7.2 bằng GNU tar và khóa rủi ro lây ngang 5 site cùng user.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Advanced"
+  time="25 phút"
+  prerequisites={["Pháp chứng SSL Access Log trên LiteSpeed / cPanel", "Quản trị WP-CLI & phòng thủ lỗ hổng plugin File Manager"]}
+  lang="vi"
+/>
+
+<Aside type="note" title="Trạng thái khắc phục thực tế">
+Đã hoàn tất <strong>Bước 1</strong> (cô lập webshell <code>alzamir.php</code> cùng toàn bộ tàn dư <code>0 byte</code>, tắt plugin <code>filester</code>, khôi phục <code>index.php</code> chuẩn WordPress <code>7.2</code>, purge cache LiteSpeed -> website trở lại <code>HTTP/2 200</code>); đồng thời bàn giao <strong>Bước 2</strong> cho khách hàng xác minh IP truy cập quản trị <code>&lt;SUSPECT_IP_1&gt;</code>, xoay mật khẩu và rà soát 5 site anh em chạy chung tài khoản hosting.
+</Aside>
+
+## 1. Triệu chứng: `HTTP/2 200` nhưng `content-length: 0`
+
+Website WordPress `<DOMAIN>` chạy trên CloudLinux / cPanel (LiteSpeed, PHP `7.4.33`, WordPress `7.2`, theme `kadence`) bất ngờ bị **trắng trang hoàn toàn** trên cả HTTP lẫn HTTPS. Khác với lỗi PHP Fatal (thường trả `HTTP 500` và ghi log), kiểm tra nhanh cho thấy máy chủ vẫn trả **`HTTP/2 200`**, không có lỗi trong `error_log` hay `debug.log`, nhưng **`HTTPS body bytes: 0`**.
+
+## 2. Sơ đồ chuỗi xâm nhập từ `Filester` tới trắng trang `index.php`
+
+```mermaid
+flowchart TD
+    ADM["Phien /wp-admin/ tu SUSPECT_IP_1 mo plugin Filester (njt-fs-filemanager)"] --> UPL["14:03:53: Goi fs_connector tai webshell alzamir.php (4.865B) khong xac thuc + tao .tmp/ELFj5S8AG"]
+    UPL --> LEAK["14:03-14:08: Truy cap /alzamir.php + bot preview TELEGRAM_IP"]
+    LEAK --> EXT["14:16:49: ATTACKER_IP tu ngoai truy cap thang /alzamir.php"]
+    EXT --> C2["14:17:16: Thu goi /admin.php tiem payload C2_URL roi xoa admin.php"]
+    EXT --> WIPE["14:17:35: POST /alzamir.php/2?edit=index.php -> ghi rong index.php ve 0 bytes"]
+    WIPE --> BLANK["PHP chay index.php 0 byte -> HTTP/2 200 nhung content-length: 0 (Trang trang)"]
+```
+
+## 3. Bằng chứng tại hiện trường & Dấu vết lây ngang 5 site anh em
+
+Thực hiện kiểm tra chỉ đọc qua SSH ControlMaster (`stat`, `wp core verify-checksums`, `find /home/<APP_USER>`):
+
+1. **Nguyên nhân trực tiếp gây trắng trang:** `/home/<APP_USER>/<DOMAIN>/index.php` có dung lượng đúng **`0 bytes`** (`mtime 2026-12-18 14:17:35 +0700`). PHP thực thi một tệp rỗng nên trả về `HTTP 200` êm đẹp mà không in bất kỳ HTML nào.
+2. **Phát hiện webshell đang hoạt động (`4.865 bytes`):** `/home/<APP_USER>/<DOMAIN>/alzamir.php` (`mtime 14:03:53`) là trình quản lý file PHP (`// bafdgger 14.7`, hỗ trợ `file_put_contents`, `move_uploaded_file`, `unlink`, `realpath($_GET['path'])`) **hoàn toàn không có xác thực đăng nhập**.
+3. **Dấu vết `0 byte` trên lõi & 5 site cùng user `<APP_USER>`:**
+   - Trong `<DOMAIN>`: `wp-admin/user/alzamir.php`, `wp-includes/SimplePie/alzamir.php`, `wp-includes/Requests/alzamir.php` đã bị cắt về `0 byte`.
+   - Quét rộng trên `/home/<APP_USER>` ghi nhận thêm **5 site anh em** có dấu vết `alzamir.php` / `alzamir.txt` (`0 byte`, tạo `17/12/2026 12:30–12:35`), chứng minh rủi ro lây ngang nghiêm trọng khi đặt nhiều website dưới cùng một user hệ điều hành.
+   - Cơ sở dữ liệu `wp_posts` sạch (`SUSP_POSTS=0`), `wp_users` có `1` tài khoản admin; plugin **`filester` (`v2.1.5`)** đang bật kèm thư mục `.tmb/` (`0777`).
+
+![Phát hiện index.php 0 byte, webshell alzamir.php và dấu vết trên 5 site cùng user](/images/incidents/2026-12-18-wp-alzamir-webshell/01-white-screen-0byte-index-and-webshell.png)
+
+## 4. Dựng lại từng giây chuỗi tấn công trên SSL Access Log
+
+Đối chiếu `/home/<APP_USER>/access-logs/<DOMAIN>.<PARENT_DOMAIN>-ssl_log` cho phép khớp chính xác **tới từng giây** nguyên nhân rò rỉ:
+
+- **`14:00:11 – 14:03:53`:** Phiên `/wp-admin/` từ `<SUSPECT_IP_1>` mở plugin **Filester** (`page=njt-fs-filemanager`), gọi `admin-ajax.php?action=fs_connector` xóa bản `alzamir.php` cũ bị rỗng (`cmd=rm&targets[]=l1_YWx6YW1pci5waHA`) và **upload bản `alzamir.php` mới (`4.865 bytes`) lúc `14:03:53`** — khớp nguyên dung lượng tệp tạm `filester/.../.tmp/ELFj5S8AG`.
+- **`14:16:49 – 14:17:42`:** IP ngoại lai `<ATTACKER_IP>` truy cập trực tiếp `/alzamir.php`, thử gọi `/admin.php?ac=p&api=<C2_URL>...` (`14:17:16`), mở giao diện sửa `index.php` (`14:17:29`), rồi gửi **`POST /alzamir.php/2?path=...&edit=index.php` lúc `14:17:35`** — **khớp chính xác từng giây với `mtime 14:17:35` của `index.php` (`0 bytes`)**.
+
+![Truy vết SSL log cho thấy Filester tải lên alzamir.php và request POST ghi rỗng index.php lúc 14:17:35](/images/incidents/2026-12-18-wp-alzamir-webshell/02-filester-to-alzamir-and-index-wipe-logs.png)
+
+## 5. Cô lập webshell, vượt lỗi RAM `128M` của WP-CLI & Phục hồi
+
+Theo phê duyệt **Bước 1**, toàn bộ hiện vật (`index.php` 0B, `alzamir.php`, `.tmp/ELFj5S8AG`, 3 file `0B` trong core, `.tmb/`, `.htaccess.bk`) được chuyển vào thư mục cô lập khóa quyền `0700` ngoài webroot.
+
+**Lưu ý xử lý sự cố CLI:** Do PHP CLI giới hạn `128M` RAM khiến `wp core download` gặp lỗi `Allowed memory size of 134217728 bytes exhausted` trong `PharData` Extractor, giải pháp nhanh và an toàn nhất là tải tarball chính thức `wordpress-7.2.tar.gz` (xác thực MD5 `96f59b0d149c7775f02ad38244529d8d`), trích xuất riêng `wordpress/index.php` (`405 bytes`, quyền `0644`) bằng GNU `tar`, tắt plugin `filester` và purge cache LiteSpeed:
+
+```bash
+curl -fsSL -o /tmp/wp72.tar.gz https://wordpress.org/wordpress-7.2.tar.gz
+md5sum /tmp/wp72.tar.gz
+tar -xzf /tmp/wp72.tar.gz -C /tmp/wp72_stg wordpress/index.php
+cp -a /tmp/wp72_stg/wordpress/index.php /home/<APP_USER>/<DOMAIN>/index.php
+chmod 0644 /home/<APP_USER>/<DOMAIN>/index.php
+
+cd /home/<APP_USER>/<DOMAIN>
+wp plugin deactivate filester
+wp --skip-plugins --skip-themes core verify-checksums
+wp litespeed-purge all
+```
+
+Kết quả kiểm chứng trực tiếp:
+- `wp --skip-plugins --skip-themes core verify-checksums`: **`Success: WordPress installation verifies against checksums.`**
+- `https://<DOMAIN>/`: **`HTTP/2 200`** (`225.402` bytes HTML, `<title><SITE_TITLE></title>`).
+- `/alzamir.php`, `/wp-admin/user/alzamir.php`, và `filester/.../connector.minimal.php`: đều trả **`HTTP 404`**.
+
+![Cô lập alzamir.php, khôi phục index.php chuẩn WP 7.2, tắt Filester và kiểm chứng HTTP 200](/images/incidents/2026-12-18-wp-alzamir-webshell/03-quarantine-restore-and-live-verify.png)
+
+## 6. Checklist ứng phó webshell & ngăn lây ngang hosting
+
+<LabChecklist
+  id="lab-10-case-study-wp-alzamir-webshell"
+  title="Checklist cô lập webshell File Manager & phòng chống lây ngang"
+  lang="vi"
+  items={[
+    "Kiểm tra ngay kích thước index.php (0 byte) khi website trả HTTP 200 kèm content-length: 0 không có fatal log",
+    "Tắt và gỡ bỏ hoàn toàn các plugin File Manager (filester, wp-file-manager) trên môi trường production; chỉ quản trị file qua SSH/SFTP",
+    "Cô lập webshell cùng tệp tạm trong plugin (.tmp/) ra thư mục 0700 ngoài webroot và xác thực core bằng curl + GNU tar + wp core verify-checksums",
+    "Xác minh IP đăng nhập wp-admin (SUSPECT_IP_1), xoay toàn bộ mật khẩu WP/cPanel/FTP và hủy session bằng wp user session destroy",
+    "Rà soát và dọn sạch dấu vết trên toàn bộ 5 site anh em trong cùng tài khoản hosting; tách user Linux riêng cho từng website quan trọng"
+  ]}
+/>

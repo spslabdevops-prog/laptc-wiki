@@ -1,0 +1,53 @@
+name: Build & Deploy LapTC Wiki
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - name: Check static output count
+        run: |
+          echo "MDX files: $(find src/content/docs -name '*.mdx' | wc -l)"
+          echo "HTML files: $(find dist -name '*.html' | wc -l)"
+
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.ENABLE_VPS_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH deploy key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+      - name: Sync source and rebuild wiki_app
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          tar --exclude='.git' --exclude='node_modules' --exclude='dist' --exclude='.astro' --exclude='.env*' -czf - . \
+            | ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" 'tar -xzf - -C /opt/wiki && cd /opt/wiki && docker compose build && docker compose up -d'
+      - name: Smoke test wiki.laptc.cloud
+        run: |
+          sleep 5
+          curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://wiki.laptc.cloud/labs/
+          curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://wiki.laptc.cloud/en/labs/

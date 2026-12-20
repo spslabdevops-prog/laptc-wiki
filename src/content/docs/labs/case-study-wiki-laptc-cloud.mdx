@@ -1,0 +1,85 @@
+---
+title: "Lab 02 (Case Study): Kiến trúc vận hành thực tế của wiki.laptc.cloud"
+description: Khám phá toàn bộ kiến trúc thực tế đứng sau chính trang wiki bạn đang đọc — Astro Starlight, Multi-stage Docker, Nginx và Caddy Reverse Proxy trên VPS Ubuntu.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="20 phút"
+  prerequisites={["Nginx, Caddy, Reverse Proxy & HTTPS/TLS", "Docker Compose, Volumes & Container Networking"]}
+  lang="vi"
+/>
+
+## 1. Bức tranh tổng thể
+
+Thay vì lấy ví dụ trừu tượng, bài Case Study này mổ xẻ **chính kiến trúc đang phục vụ `https://wiki.laptc.cloud/`**. Mục tiêu thiết kế của hệ thống là:
+- **Tốc độ tải cực nhanh & ít rủi ro bảo mật**: Toàn bộ trang wiki là static HTML/CSS/JS + chỉ mục tìm kiếm Pagefind (không cần database, không có backend động dễ bị tấn công SQL injection).
+- **Chạy chung gọn gàng trên 1 VPS đa dịch vụ**: Chia sẻ cổng `80/443` với các ứng dụng khác thông qua một Reverse Proxy trung tâm (`weng_caddy`).
+- **Dễ cập nhật & kiểm soát cache chuẩn xác**: Asset có hash được cache 1 năm, còn file HTML luôn revalidate sau mỗi lần deploy.
+
+## 2. Sơ đồ kiến trúc thực tế
+
+```mermaid
+flowchart LR
+    USER["Người đọc (HTTPS / HTTP2)"] -->|"DNS A: wiki.laptc.cloud"| CADDY["weng_caddy (Caddy 2 Alpine - Port 80/443)"]
+    CADDY -->|"TLS Termination + Security Headers + 403 nhạy cảm"| NET["Docker Network: weng_network"]
+    NET -->|"http://wiki_app:80"| NGINX["wiki_app (Nginx 1.27 Alpine)"]
+    NGINX -->|"/_astro/* -> Cache 1 năm"| STATIC["Static Dist (Astro Starlight + Pagefind)"]
+    NGINX -->|"/* -> Cache no-cache"| STATIC
+    NGINX -->|"GET /healthz -> 200 ok"| HC["Docker Healthcheck"]
+```
+
+## 3. Phân tích từng lớp kỹ thuật
+
+### Lớp 1: Build tĩnh với Astro Starlight + Pagefind + Mermaid
+- Toàn bộ bài viết MDX được biên dịch lúc build (`npm run build`) thành các trang HTML tĩnh tại `dist/`.
+- Chỉ mục tìm kiếm **Pagefind** được tạo sẵn ngay trong `dist/pagefind/`, giúp người dùng tìm kiếm tiếng Việt nhanh mà không tốn RAM cho Elasticsearch/Algolia.
+- Các sơ đồ Mermaid được biến đổi sẵn thành phần tử `<pre class="mermaid">` ở bước build và render SVG hoàn toàn phía trình duyệt.
+
+### Lớp 2: Đóng gói Multi-stage `Dockerfile`
+Image được chia làm 2 giai đoạn để tách biệt công cụ build và môi trường chạy:
+- **Stage `builder` (`node:24-alpine`)**: Cài đặt dependencies bằng `npm ci` và chạy `npm run build`.
+- **Stage `runtime` (`nginx:1.27-alpine`)**: Chỉ copy `deploy/nginx.conf` và thư mục `dist/` sang Nginx, loại bỏ hoàn toàn Node.js và source Markdown khỏi image cuối.
+- **Healthcheck tích hợp**: Gọi nội bộ `http://127.0.0.1/healthz` mỗi 30 giây để Docker theo dõi sức khỏe dịch vụ.
+
+### Lớp 3: Tối ưu Caching & Security trong Nginx nội bộ
+- **`/_astro/`**: Chứa file JS/CSS có mã hash theo nội dung nên đặt `Cache-Control: public, max-age=31536000, immutable`.
+- **`/` (HTML)**: Đặt `Cache-Control: no-cache` để trình duyệt luôn kiểm tra ETag mới nhất -> bài viết mới xuất bản hiển thị ngay cho người đọc sau lần reload.
+- **Bind port an toàn**: `127.0.0.1:8080:80` đảm bảo cổng `8080` không lộ ra Internet; mọi truy cập công khai phải đi qua `weng_caddy` qua mạng nội bộ `weng_network`.
+
+### Lớp 4: Caddy Reverse Proxy ở cửa ngõ
+- Tự động cấp và gia hạn chứng chỉ **TLS Let's Encrypt**, hỗ trợ HTTP/2 & HTTP/3 (`alt-svc`).
+- Chặn `403 Access Denied` ngay ở rìa cho các path nhạy cảm (`*.env*`, `Dockerfile`, `Caddyfile`, `/.*`).
+- Lưu access log dạng JSON với cơ chế xoay vòng (`roll_size 10MB`, `roll_keep 5`) để không làm đầy ổ cứng VPS.
+
+## 4. Bài học vận hành thực tế (Lessons Learned)
+
+1. **Cẩn thận với bind-mount single file (`Caddyfile`)**:
+   - File `/opt/weng/Caddyfile` được mount trực tiếp từ host vào trong container `weng_caddy`. Nếu sửa bằng cách tạo file mới rồi `mv` đè lên, **inode** của file trên host thay đổi trong khi container vẫn bám vào inode cũ!
+   - **Cách đúng**: Luôn sao lưu bằng `cp`, chỉnh sửa **trực tiếp tại chỗ** vào `/opt/weng/Caddyfile`, chạy `docker exec weng_caddy caddy validate --config /etc/caddy/Caddyfile`, rồi chạy `caddy reload` để không ngắt kết nối.
+2. **Đừng đặt nhầm `static_cache` chung cho HTML**:
+   - Nếu cấu hình Reverse Proxy gắn cứng `max-age=2592000` cho mọi request mà không tách HTML và asset có hash, người dùng có thể bị kẹt ở phiên bản cũ khi bạn vừa sửa bài viết.
+3. **Đồng bộ mã nguồn khi VPS tối giản chưa có `rsync`**:
+   - Dùng `COPYFILE_DISABLE=1 tar ... | ssh ... tar -xzf -` vừa nhanh, vừa giữ sạch không sinh file `._*` từ macOS.
+
+<Aside type="tip" title="Thử tự áp dụng">
+Bạn có thể lấy đúng bộ <code>Dockerfile</code>, <code>deploy/nginx.conf</code> và <code>docker-compose.yml</code> của dự án này làm mẫu chuẩn để triển khai blog tài liệu hoặc trang portfolio cá nhân của chính mình!
+</Aside>
+
+## 5. Checklist tự kiểm tra kiến thức
+
+<LabChecklist
+  id="lab-02-case-study-wiki"
+  title="Checklist hiểu kiến trúc wiki.laptc.cloud"
+  lang="vi"
+  items={[
+    "Giải thích được tại sao Multi-stage Build giúp container wiki_app nhẹ và ít lỗ hổng hơn",
+    "Phân biệt được chính sách Cache-Control giữa /_astro/* (immutable) và /*.html (no-cache)",
+    "Hiểu vai trò của mạng chung weng_network để Caddy gọi wiki_app:80 mà không cần mở port 8080 ra ngoài",
+    "Biết quy tắc bảo toàn inode khi chỉnh sửa file cấu hình bind-mount và luôn validate trước khi reload"
+  ]}
+/>

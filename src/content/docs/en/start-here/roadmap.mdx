@@ -1,0 +1,76 @@
+---
+title: SysAdmin / DevOps Roadmap for Beginners
+description: Understand IT Infrastructure, System Administration, and DevOps clearly and follow a structured learning path from scratch.
+---
+
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="10 min"
+  prerequisites={[]}
+  lang="en"
+/>
+
+## 1. Why Does This Matter?
+
+Beginners entering infrastructure often feel overwhelmed by dozens of buzzwords: *Linux, Docker, Kubernetes, Terraform, CI/CD, Prometheus, AWS...* Jumping straight into Kubernetes or Terraform without understanding how Linux processes work—or how DNS resolves to an IP—leads to frustration as soon as something breaks.
+
+This guide lays out the big picture so you learn in the right order: **fundamentals first, tooling second**.
+
+## 2. Core Concepts
+
+### Distinguishing Three Overlapping Roles
+
+| Discipline | Primary Focus | Day-to-Day Examples |
+| :--- | :--- | :--- |
+| **IT Infrastructure** | The underlying compute, networking, operating systems, and storage foundation. | Servers, switches, DNS, firewalls, cloud VPS, object storage. |
+| **System Administration (SysAdmin)** | Provisioning, configuring, patching, backing up, and troubleshooting servers and services. | Managing users, configuring Nginx, renewing TLS certificates, inspecting logs. |
+| **DevOps** | Culture and automation bridging application development (Dev) and operations (Ops). | Writing Dockerfiles, building GitHub Actions pipelines, Infrastructure as Code. |
+
+> In real-world teams, these responsibilities overlap heavily: effective DevOps engineers rely on solid SysAdmin and networking fundamentals every day.
+
+### 4-Stage Learning Path on LapTC Wiki
+
+```mermaid
+flowchart TD
+    S1["Stage 1: Foundations (Linux & Networking)"] --> S2["Stage 2: Services & Containers (Nginx & Docker)"]
+    S2 --> S3["Stage 3: Automation & Cloud (Git, CI/CD, IaC)"]
+    S3 --> S4["Stage 4: Operations & Reliability (Monitoring, Backup, Security)"]
+
+    S1 --- N1["FHS, Permissions, systemd, IP/Subnet, DNS, SSH"]
+    S2 --- N2["Reverse Proxy, HTTPS/TLS, Dockerfile, Compose"]
+    S3 --- N3["Git Flow, GitHub Actions, VPS, 3-2-1 Backup"]
+    S4 --- N4["Logs, Metrics, Uptime, Firewall, Hardening"]
+```
+
+## 3. Step-by-Step Study Method
+
+For each lesson on this wiki, follow a hands-on 4-step loop:
+
+1. **Keep a Lab Terminal Open**: Type commands yourself inside a local Ubuntu VM or WSL2 instance.
+2. **Understand Every Flag**: When running `ls -la`, remember `-l` gives long details and `-a` reveals hidden dotfiles.
+3. **Break Things Intentionally**: Stop a service, misconfigure a port, or break file permissions in your local lab to see real error messages.
+4. **Keep Personal Notes**: Summarize recurring commands and troubleshooting steps in your own words.
+
+## 4. Common Pitfalls
+
+- **Skipping fundamentals for complex orchestration tools**: Learning Kubernetes before understanding Linux namespaces, ports, and DNS makes debugging nearly impossible.
+- **Copy-pasting commands without reading output**: Ignoring warnings or exit codes compounds issues across subsequent steps.
+- **Guessing before reading logs**: Always inspect `/var/log` or `journalctl` before reinstalling software blindly.
+
+## 5. Summary & Next Steps
+
+You do not need to master every tool on day one. A lightweight Linux lab on your laptop and a habit of reading system output carefully will carry you forward.
+
+<LabChecklist
+  id="en-start-here-roadmap"
+  title="Roadmap Kickoff Checklist"
+  lang="en"
+  items={[
+    "Understand the differences between IT Infrastructure, SysAdmin, and DevOps",
+    "Review the 4-stage learning sequence from OS & networking to operations",
+    "Proceed to setting up a local Linux lab environment"
+  ]}
+/>

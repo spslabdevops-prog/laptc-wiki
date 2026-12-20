@@ -1,0 +1,22 @@
+{/* This is intentionally inlined to avoid FOUC. Defaults first-time visitors to dark mode. */}
+<script is:inline>
+	(() => {
+		const storageKey = 'starlight-theme';
+		let storedTheme =
+			typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
+		if (storedTheme === null) {
+			storedTheme = 'dark';
+			if (typeof localStorage !== 'undefined') {
+				try {
+					localStorage.setItem(storageKey, 'dark');
+				} catch {
+					// Ignore storage errors in restricted browsing contexts
+				}
+			}
+		}
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script>

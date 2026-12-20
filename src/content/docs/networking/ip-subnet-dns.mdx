@@ -1,0 +1,167 @@
+---
+title: "IP, Subnet (CIDR), Port & Cách DNS hoạt động"
+description: Nắm vững bản chất IP Public vs Private, ký hiệu CIDR (/24), ý nghĩa của Port và luồng phân giải DNS từ trình duyệt tới server.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 phút"
+  prerequisites={["Cấu trúc thư mục & CLI cốt lõi"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Hầu hết các câu hỏi khi triển khai một ứng dụng lên Internet đều gắn liền với mạng:
+- *"Tôi vừa trỏ tên miền `wiki.laptc.cloud` về IP VPS nhưng sao vào vẫn chưa được?"*
+- *"Tại sao app chạy ở `127.0.0.1:8080` thì máy khác không truy cập được?"*
+- *"Con số `/24` trong `192.168.1.0/24` nghĩa là gì?"*
+
+Hiểu rõ bộ ba **IP – Port – DNS** sẽ giúp bạn tự tin kiểm tra mọi kết nối mạng thay vì đoán mò.
+
+## 2. Khái niệm cốt lõi
+
+### IP Address: Public IP vs Private IP vs Loopback
+
+Địa chỉ **IPv4** gồm 4 nhóm số từ `0` đến `255` (tổng 32 bit), ví dụ `203.0.113.10`.
+
+- **Public IP**: Địa chỉ duy nhất trên toàn Internet, dùng để định tuyến traffic từ bên ngoài tới VPS/server của bạn.
+- **Private IP** (theo chuẩn RFC 1918): Chỉ có giá trị trong mạng nội bộ (LAN công ty, mạng Docker, mạng VPC trên cloud), không thể truy cập trực tiếp từ Internet:
+  - `10.0.0.0/8` (ví dụ `10.0.x.x`)
+  - `172.16.0.0/12` (ví dụ `172.16.x.x` – `172.31.x.x`, Docker bridge hay dùng dải `172.17–172.25`)
+  - `192.168.0.0/16` (ví dụ `192.168.1.x` ở Wi-Fi gia đình)
+- **Loopback (`127.0.0.1` / `localhost`)**: Tự trỏ về chính máy đang chạy lệnh. Một dịch vụ lắng nghe ở `127.0.0.1:8080` chỉ nhận kết nối từ ngay trên máy đó; muốn nhận từ ngoài mạng phải lắng nghe ở `0.0.0.0:8080` (mọi card mạng) hoặc qua Reverse Proxy.
+
+### Hiểu nhanh Subnet & Ký hiệu CIDR (`/24`, `/16`, `/32`)
+
+Số sau dấu `/` cho biết **bao nhiêu bit đầu tiên là phần tên mạng (Network)**; các bit còn lại (`32 - n`) dùng để cấp cho máy con (**Host**):
+
+| Ký hiệu CIDR | Subnet Mask tương đương | Số địa chỉ IP trong dải | Hay gặp ở đâu? |
+| :--- | :--- | :---: | :--- |
+| `/32` | `255.255.255.255` | **1 IP duy nhất** | Chỉ định đúng 1 IP trong Firewall/Security Group |
+| `/24` | `255.255.255.0` | **256 IP** (254 dùng cho máy) | Mạng LAN phổ biến (`192.168.1.0/24`) |
+| `/16` | `255.255.0.0` | **65.536 IP** | Mạng VPC lớn trên Cloud (`10.0.0.0/16`) |
+| `/0` | `0.0.0.0` | **Toàn bộ Internet** | Mở truy cập công khai `0.0.0.0/0` (cẩn thận khi cấu hình Firewall!) |
+
+### Port (Cổng dịch vụ)
+
+Nếu **IP** là địa chỉ tòa nhà chung cư, thì **Port** (`1`–`65535`) là **số căn hộ**. Nhờ có port, một VPS với 1 IP duy nhất có thể chạy đồng thời SSH, Web server, Database và API mà không giẫm chân nhau.
+
+| Port | Giao thức | Dịch vụ quen thuộc |
+| :---: | :--- | :--- |
+| `22` | TCP | **SSH** (đăng nhập điều khiển server từ xa) |
+| `53` | UDP / TCP | **DNS** (phân giải tên miền) |
+| `80` | TCP | **HTTP** (web không mã hóa, thường chuyển hướng sang `443`) |
+| `443` | TCP / UDP | **HTTPS** (web có mã hóa TLS; UDP cho HTTP/3) |
+| `3306` / `5432` | TCP | **MySQL/MariaDB** (`3306`) & **PostgreSQL** (`5432`) |
+| `6379` | TCP | **Redis** |
+
+### DNS hoạt động như thế nào?
+
+Khi bạn gõ `https://wiki.laptc.cloud` vào trình duyệt, máy tính không biết kết nối tới đâu nếu chưa có địa chỉ IP:
+
+```mermaid
+sequenceDiagram
+    participant B as "Trình duyệt (Client)"
+    participant R as "DNS Resolver (1.1.1.1 / 8.8.8.8)"
+    participant A as "Authoritative DNS (Cloudflare)"
+    participant S as "VPS Server (203.0.113.10)"
+
+    B->>R: "Hỏi IP của wiki.laptc.cloud?"
+    R->>A: "Truy vấn bản ghi A của wiki.laptc.cloud"
+    A-->>R: "Trả về 203.0.113.10 (kèm TTL)"
+    R-->>B: "203.0.113.10 (lưu cache theo TTL)"
+    B->>S: "Kết nối HTTPS tới 203.0.113.10:443"
+```
+
+Các bản ghi DNS hay gặp nhất:
+- **`A`**: Trỏ tên miền sang địa chỉ **IPv4** (ví dụ `wiki.laptc.cloud -> 203.0.113.10`).
+- **`AAAA`**: Trỏ tên miền sang địa chỉ **IPv6**.
+- **`CNAME`**: Tạo bí danh trỏ tên miền này sang một **tên miền khác** (ví dụ `www -> laptc.cloud`).
+- **`TXT`**: Lưu chuỗi văn bản (dùng để xác minh chủ sở hữu domain, cấu hình chống giả mạo email SPF/DKIM/DMARC).
+- **`MX`**: Chỉ định máy chủ nhận email cho tên miền.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Xem địa chỉ IP và các cổng đang mở trên máy Linux
+
+```bash
+# Liệt kê các card mạng và địa chỉ IP hiện tại (-br: gọn gàng)
+ip -br a
+
+# Xem các cổng TCP/UDP đang ở trạng thái LISTEN trên máy
+ss -tulnp
+```
+
+Giải thích tham số `ss -tulnp`:
+- `-t`: TCP sockets
+- `-u`: UDP sockets
+- `-l`: Chỉ hiện các socket đang lắng nghe (`LISTEN`)
+- `-n`: Hiển thị số port trực tiếp (`22`, `80`) thay vì đổi sang tên dịch vụ
+- `-p`: Hiện tên tiến trình (chạy kèm `sudo` để thấy được PID của các service hệ thống)
+
+Output mẫu:
+
+```text
+Netid  State   Recv-Q  Send-Q  Local Address:Port   Peer Address:Port  Process
+tcp    LISTEN  0       128     0.0.0.0:22           0.0.0.0:*          users:(("sshd",pid=892,fd=3))
+tcp    LISTEN  0       4096    127.0.0.1:8080       0.0.0.0:*          users:(("docker-proxy",pid=4120,fd=4))
+```
+
+Nhìn vào cột `Local Address:Port`, bạn biết ngay:
+- Cổng `22` đang bind `0.0.0.0:22` (mở cho kết nối từ ngoài vào).
+- Cổng `8080` đang bind `127.0.0.1:8080` (chỉ máy nội bộ truy cập được).
+
+### Bước 2: Truy vấn DNS bằng `dig` và kiểm tra HTTP header bằng `curl`
+
+Nếu Ubuntu chưa có `dig`, cài gói `dnsutils` (`sudo apt install -y dnsutils`):
+
+```bash
+# Tra cứu nhanh IP trả về của wiki.laptc.cloud
+dig +short wiki.laptc.cloud
+
+# Hỏi trực tiếp qua DNS 1.1.1.1 để tránh dính cache của nhà mạng
+dig @1.1.1.1 wiki.laptc.cloud A +noall +answer
+
+# Kiểm tra phản hồi HTTP/HTTPS header
+curl -I https://wiki.laptc.cloud/
+```
+
+Output mẫu của `curl -I`:
+
+```text
+HTTP/2 200
+alt-svc: h3=":443"; ma=2592000
+cache-control: no-cache
+content-type: text/html
+```
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Vừa đổi DNS nhưng trình duyệt vẫn vào IP cũ**: Do **DNS Cache** theo giá trị `TTL` cũ (có thể vài phút đến vài giờ). Hãy dùng `dig @1.1.1.1 <domain>` để kiểm tra bản ghi mới đã cập nhật ở máy chủ DNS chưa.
+- **App đã chạy nhưng truy cập từ ngoài báo `Connection refused` hoặc `Timeout`**:
+  - Kiểm tra bằng `ss -tulnp`: App có đang bind nhầm vào `127.0.0.1` thay vì `0.0.0.0` (hoặc chưa cấu hình Reverse Proxy) không?
+  - Kiểm tra Firewall (trên OS như `ufw` và Security Group trên Cloud provider) đã mở port chưa?
+- **Nhầm `CNAME` ở root domain (`@`)**: Theo chuẩn DNS truyền thống, root domain (`laptc.cloud`) không đặt `CNAME` thuần túy chung với các bản ghi khác (Cloudflare hỗ trợ *CNAME flattening* để tự xử lý, nhưng ở nhiều DNS provider khác phải dùng `A`).
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Với `ip -br a`, `ss -tulnp`, `dig` và `curl -I`, bạn đã có trong tay bộ 4 công cụ chẩn đoán nhanh xem vấn đề nằm ở **DNS**, **IP/Port lắng nghe**, hay **tầng HTTP/TLS**.
+
+<LabChecklist
+  id="networking-ip-subnet-dns"
+  title="Checklist thực hành IP, Port & DNS"
+  lang="vi"
+  items={[
+    "Phân biệt được Public IP, Private IP (RFC 1918), 127.0.0.1 và 0.0.0.0",
+    "Chạy lệnh ss -tulnp để xác định các cổng và tiến trình đang lắng nghe",
+    "Dùng dig @1.1.1.1 để truy vấn bản ghi A của một tên miền bất kỳ",
+    "Dùng curl -I để kiểm tra HTTP status code của một website"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: [SSH Key, SSH Config & Tường lửa ufw](/networking/ssh-and-firewall/)

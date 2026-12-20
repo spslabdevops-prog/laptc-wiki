@@ -1,0 +1,90 @@
+---
+title: "Lab 07 (Case Study): Xử lý HTTP 500 PDO Access Denied & Lỗi 404 toàn bộ ảnh/CSS do sai BASE_URL"
+description: Truy vết và khắc phục dứt điểm sự cố 2 giai đoạn khi đưa website PHP thuần lên cPanel/LiteSpeed — lỗi kết nối MySQL PDOException (1045) và lỗi 404 toàn bộ tài nguyên tĩnh do còn lưu BASE_URL localhost.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 phút"
+  prerequisites={["Quản trị cPanel/LiteSpeed & PHP-CLI", "Kiểm tra HTTP headers bằng curl & quản lý MySQL"]}
+  lang="vi"
+/>
+
+## 1. Bối cảnh & Hai giai đoạn lỗi liên tiếp
+
+Sau khi triển khai mã nguồn PHP thuần (`PHP 8.3.37`) lên hosting cPanel / LiteSpeed (`<DOMAIN>`), hệ thống liên tiếp gặp hai sự cố:
+
+1. **Giai đoạn 1 (`HTTP/2 500` trắng trang):** Truy cập trang chủ trả mã `500` với `content-length: 0`. Đọc `~/logs/php.error.log` và chạy thử CLI (`php -d display_errors=1 -r 'include "index.php";'`) xác định lỗi `Uncaught PDOException: SQLSTATE[HY000] [1045] Access denied` tại `app/db.php:10`:
+
+![HTTP 500 và dấu vết PDOException Access denied trong php.error.log](/images/incidents/2026-12-15-php-pdo-baseurl/01-http-500-pdo-access-denied.png)
+
+2. **Đối chiếu cPanel UAPI & test host PDO:** Kiểm tra `uapi Mysql list_databases` và `get_privileges_on_database` xác nhận database `<DB_NAME>` và user `<DB_USER>` có đủ `ALL PRIVILEGES`, nhưng mật khẩu trong `app/config.php` chưa khớp (lỗi trên cả `<SERVER_IP>`, `localhost` và `127.0.0.1`), kèm `DB_HOST` trỏ nhầm sang IP public thay vì `localhost` (bản cũ còn dư khoảng trắng ở tên user):
+
+![Kiểm tra cPanel MySQL privileges và test kết nối PDO theo host](/images/incidents/2026-12-15-php-pdo-baseurl/02-mysql-cpanel-and-pdo-test.png)
+
+## 2. Giai đoạn 2: Lên `HTTP 200` nhưng toàn bộ ảnh, CSS & JS trả `404`
+
+```mermaid
+flowchart LR
+    S1["1. app/config.php sai DB_PASS & DB_HOST=SERVER_IP"] --> E1["PDOException 1045 -> HTTP 500 trắng trang"]
+    E1 --> F1["Đồng bộ mật khẩu DB trên cPanel -> Trang chủ lên HTTP 200"]
+    F1 --> E2["BASE_URL vẫn giữ /OLD_SUBPATH từ localhost -> 100% ảnh/CSS/JS dính 404"]
+    E2 --> F2["Sao lưu config.php, đổi BASE_URL về chuỗi rỗng & php -l"]
+    F2 --> OK["17/17 tài nguyên tĩnh, trang sản phẩm & danh mục trả HTTP 200"]
+```
+
+Khi kết nối database đã thông và trang chủ trả `HTTP/2 200`, kiểm tra HTML xuất ra cho thấy mọi thẻ ảnh, CSS và JS đều bị gắn tiền tố `/<OLD_SUBPATH>/...` dẫn tới `404`, dù toàn bộ tệp vật lý trong `assets/` và `uploads/` đều tồn tại đầy đủ trên ổ đĩa:
+
+![HTML sau khi nối DB trả HTTP 200 nhưng toàn bộ ảnh/CSS lỗi 404 do sai BASE_URL](/images/incidents/2026-12-15-php-pdo-baseurl/03-baseurl-mismatch-404-assets.png)
+
+## 3. Khắc phục an toàn & Kiểm chứng `17/17` tài nguyên
+
+Nguyên nhân nằm ở dòng `10` của `app/config.php`: hằng số `BASE_URL` vẫn giữ đường dẫn thư mục con của môi trường phát triển cục bộ (`/<OLD_SUBPATH>`) thay vì chuỗi rỗng `''` cho domain gốc.
+
+Quy trình xử lý sạch trên SSH:
+
+```bash
+# 1. Sao lưu trước khi chỉnh sửa
+cp -a ~/public_html/app/config.php ~/config.php.bak.baseurl_$(date +%Y%m%d_%H%M%S)
+
+# 2. Đổi chính xác 1 dòng BASE_URL về '' và kiểm tra cú pháp
+php -r '
+$p = "app/config.php";
+$raw = file_get_contents($p);
+$old = "define(\x27BASE_URL\x27, \x27/<OLD_SUBPATH>\x27);";
+$new = "define(\x27BASE_URL\x27, \x27\x27);";
+if (substr_count($raw, $old) !== 1) exit(1);
+file_put_contents($p, str_replace($old, $new, $raw));
+'
+diff -u ~/config.php.bak.baseurl_* app/config.php
+php -l app/config.php
+```
+
+Sau chỉnh sửa, kiểm chứng trực tiếp qua HTTPS cho thấy:
+- Trang chủ `https://<DOMAIN>/`: **`HTTP/2 200`**.
+- Toàn bộ **`17/17`** tệp CSS, JS, logo, favicon và ảnh danh mục/sản phẩm đều trả **`HTTP 200`** đúng MIME type (`text/css`, `text/javascript`, `image/png`, `image/jpeg`, `image/svg+xml`).
+- Trang sản phẩm (`/san-pham/<SAMPLE_PRODUCT_SLUG>`) và trang danh mục (`/danh-muc/<SAMPLE_CATEGORY_SLUG>`) trả **`HTTP 200`** đầy đủ HTML.
+
+![Diff sửa BASE_URL trong app/config.php và kết quả kiểm chứng toàn bộ ảnh/CSS HTTP 200](/images/incidents/2026-12-15-php-pdo-baseurl/04-baseurl-fix-and-verify-200.png)
+
+<Aside type="tip" title="Lỗi tiềm ẩn phát hiện thêm trong lúc kiểm tra">
+Khi rà soát HTML đã phát hiện thêm 2 điểm cho đội dev hoàn thiện: (1) vòng lặp <code>index.php:21</code> gọi nhầm biến <code>$c['slug']</code> thay vì <code>$cat['slug']</code> làm link danh mục thiếu slug; (2) feed <code>google-shopping.php</code> đang xuất đường dẫn ảnh tương đối thay vì URL đầy đủ có scheme <code>https://</code>.
+</Aside>
+
+## 4. Checklist bàn giao khi chuyển PHP thuần từ Localhost lên Hosting
+
+<LabChecklist
+  id="lab-07-case-study-php-pdo-baseurl"
+  title="Checklist deploy website PHP thuần lên cPanel / LiteSpeed"
+  lang="vi"
+  items={[
+    "Kiểm tra DB_HOST dùng localhost (không dùng IP public), DB_USER không dư khoảng trắng và xác minh quyền qua uapi Mysql",
+    "Bọc new PDO(...) trong try/catch để ghi log máy chủ và trả thông báo gọn thay vì HTTP 500 trắng trang",
+    "Đặt BASE_URL = '' khi chạy ở domain gốc và chạy php -l sau mỗi lần sửa config.php",
+    "Quét toàn bộ src/href tài nguyên tĩnh từ HTML thực tế để chắc chắn 100% ảnh, CSS và JS trả HTTP 200 đúng MIME type"
+  ]}
+/>

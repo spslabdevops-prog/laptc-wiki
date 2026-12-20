@@ -1,0 +1,242 @@
+---
+interface Props {
+	lang?: 'vi' | 'en';
+}
+
+const { lang = 'vi' } = Astro.props;
+
+const t = {
+	vi: {
+		backToTop: 'Lên đầu trang',
+		zoomDiagram: 'Phóng to',
+		closeModal: 'Đóng sơ đồ',
+		progressLabel: 'Tiến độ đọc bài viết',
+	},
+	en: {
+		backToTop: 'Back to top',
+		zoomDiagram: 'Zoom',
+		closeModal: 'Close diagram',
+		progressLabel: 'Reading progress',
+	},
+}[lang];
+---
+
+<div
+	id="laptc-reading-progress"
+	class="laptc-reading-progress"
+	role="progressbar"
+	aria-label={t.progressLabel}
+	aria-valuemin="0"
+	aria-valuemax="100"
+	aria-valuenow="0"
+>
+	<div class="laptc-reading-progress-bar"></div>
+</div>
+
+<button
+	id="laptc-back-to-top"
+	type="button"
+	class="laptc-back-to-top"
+	aria-label={t.backToTop}
+	title={t.backToTop}
+>
+	<svg class="laptc-btt-ring" viewBox="0 0 40 40" aria-hidden="true">
+		<circle class="laptc-btt-track" cx="20" cy="20" r="17" />
+		<circle class="laptc-btt-fill" cx="20" cy="20" r="17" />
+	</svg>
+	<span class="laptc-btt-arrow" aria-hidden="true">↑</span>
+</button>
+
+<div
+	id="laptc-mermaid-lightbox"
+	class="laptc-mermaid-lightbox"
+	role="dialog"
+	aria-modal="true"
+	aria-label={t.zoomDiagram}
+	hidden
+>
+	<div class="laptc-lightbox-backdrop" data-close-lightbox></div>
+	<div class="laptc-lightbox-dialog">
+		<button
+			type="button"
+			class="laptc-lightbox-close"
+			aria-label={t.closeModal}
+			data-close-lightbox
+		>
+			✕
+		</button>
+		<div class="laptc-lightbox-canvas"></div>
+	</div>
+</div>
+
+<script is:inline define:vars={{ zoomLabel: t.zoomDiagram }}>
+	(() => {
+		const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+		// 1. Reading Progress Bar & Back-to-Top Ring
+		// Portal overlays to document.body so Starlight's main/right-sidebar stacking contexts never occlude them
+		const progressWrap = document.getElementById('laptc-reading-progress');
+		const bttBtn = document.getElementById('laptc-back-to-top');
+		const lightbox = document.getElementById('laptc-mermaid-lightbox');
+		[progressWrap, bttBtn, lightbox].forEach((el) => {
+			if (el && el.parentElement !== document.body) {
+				document.body.appendChild(el);
+			}
+		});
+
+		const progressBar = progressWrap?.querySelector('.laptc-reading-progress-bar');
+		const bttCircle = bttBtn?.querySelector('.laptc-btt-fill');
+		const circumference = 2 * Math.PI * 17; // r = 17
+
+		if (bttCircle) {
+			bttCircle.style.strokeDasharray = `${circumference}`;
+			bttCircle.style.strokeDashoffset = `${circumference}`;
+		}
+
+		let rafPending = false;
+		const updateScrollEffects = () => {
+			rafPending = false;
+			const doc = document.documentElement;
+			const maxScroll = doc.scrollHeight - window.innerHeight;
+			const isSplash = Boolean(document.querySelector('.laptc-hero'));
+			const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, window.scrollY / maxScroll)) : 0;
+			const pct = Math.round(ratio * 100);
+
+			if (progressWrap && progressBar) {
+				const showProgress = !isSplash && maxScroll > 160;
+				progressWrap.classList.toggle('is-active', showProgress);
+				progressWrap.setAttribute('aria-valuenow', String(pct));
+				progressBar.style.transform = `scaleX(${ratio})`;
+			}
+
+			if (bttBtn) {
+				bttBtn.classList.toggle('is-visible', window.scrollY > 300);
+				if (bttCircle) {
+					bttCircle.style.strokeDashoffset = `${circumference * (1 - ratio)}`;
+				}
+			}
+		};
+
+		const onScroll = () => {
+			if (!rafPending) {
+				rafPending = true;
+				requestAnimationFrame(updateScrollEffects);
+			}
+		};
+
+		window.addEventListener('scroll', onScroll, { passive: true });
+		window.addEventListener('resize', onScroll, { passive: true });
+		updateScrollEffects();
+
+		bttBtn?.addEventListener('click', () => {
+			window.scrollTo({
+				top: 0,
+				behavior: reducedMotion ? 'auto' : 'smooth',
+			});
+		});
+
+		// 2. Cursor-Tracking Spotlight Glow on Cards & Terminal
+		const attachSpotlight = () => {
+			const targets = document.querySelectorAll('.card, .sl-link-card, .laptc-terminal-window');
+			targets.forEach((el) => {
+				if (el.dataset.spotlightBound === 'true') return;
+				el.dataset.spotlightBound = 'true';
+				el.addEventListener('pointermove', (e) => {
+					if (e.pointerType === 'touch') return;
+					const rect = el.getBoundingClientRect();
+					el.style.setProperty('--mouse-x', `${e.clientX - rect.left}px`);
+					el.style.setProperty('--mouse-y', `${e.clientY - rect.top}px`);
+				});
+			});
+		};
+		attachSpotlight();
+
+		// 3. Progressive Staggered Scroll-Reveal
+		const initScrollReveal = () => {
+			if (reducedMotion || !('IntersectionObserver' in window)) return;
+			const revealItems = Array.from(
+				document.querySelectorAll('.card, .sl-link-card, .laptc-checklist, .mermaid')
+			);
+			if (revealItems.length === 0) return;
+
+			document.documentElement.classList.add('laptc-anim-ready');
+
+			const observer = new IntersectionObserver(
+				(entries) => {
+					let batchIdx = 0;
+					entries.forEach((entry) => {
+						if (entry.isIntersecting) {
+							const target = entry.target;
+							target.style.transitionDelay = `${Math.min(batchIdx * 55, 220)}ms`;
+							target.classList.add('is-revealed');
+							observer.unobserve(target);
+							batchIdx += 1;
+						}
+					});
+				},
+				{ threshold: 0.06, rootMargin: '0px 0px -24px 0px' }
+			);
+
+			revealItems.forEach((el) => {
+				const rect = el.getBoundingClientRect();
+				if (rect.top < window.innerHeight * 0.96) {
+					el.classList.add('is-revealed');
+				} else {
+					observer.observe(el);
+				}
+			});
+		};
+		initScrollReveal();
+
+		// 4. Mermaid Fullscreen Zoom Lightbox
+		const lightboxCanvas = lightbox?.querySelector('.laptc-lightbox-canvas');
+
+		const closeLightbox = () => {
+			if (!lightbox || lightbox.hidden) return;
+			lightbox.hidden = true;
+			document.body.style.overflow = '';
+			if (lightboxCanvas) lightboxCanvas.innerHTML = '';
+		};
+
+		lightbox?.querySelectorAll('[data-close-lightbox]').forEach((el) => {
+			el.addEventListener('click', closeLightbox);
+		});
+
+		document.addEventListener('keydown', (e) => {
+			if (e.key === 'Escape') closeLightbox();
+		});
+
+		const enhanceMermaidBlocks = () => {
+			document.querySelectorAll('.mermaid, pre.mermaid').forEach((block) => {
+				const svg = block.querySelector('svg');
+				if (!svg || block.querySelector('.laptc-mermaid-zoom-btn')) return;
+
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'laptc-mermaid-zoom-btn';
+				btn.setAttribute('aria-label', zoomLabel);
+				btn.innerHTML = `<span aria-hidden="true">⤢</span><span>${zoomLabel}</span>`;
+				btn.addEventListener('click', () => {
+					const latestSvg = block.querySelector('svg');
+					if (!latestSvg || !lightbox || !lightboxCanvas) return;
+					const cloned = latestSvg.cloneNode(true);
+					cloned.removeAttribute('width');
+					cloned.removeAttribute('height');
+					cloned.style.width = '100%';
+					cloned.style.maxWidth = '1120px';
+					cloned.style.maxHeight = '80vh';
+					cloned.style.height = 'auto';
+					lightboxCanvas.innerHTML = '';
+					lightboxCanvas.appendChild(cloned);
+					lightbox.hidden = false;
+					document.body.style.overflow = 'hidden';
+				});
+				block.appendChild(btn);
+			});
+		};
+
+		enhanceMermaidBlocks();
+		const mermaidObserver = new MutationObserver(() => enhanceMermaidBlocks());
+		mermaidObserver.observe(document.body, { childList: true, subtree: true });
+	})();
+</script>

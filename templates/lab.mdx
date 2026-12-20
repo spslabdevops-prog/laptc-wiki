@@ -1,0 +1,56 @@
+---
+title: "Lab XX: Tên bài thực hành ngắn gọn"
+description: Thực hành triển khai / chẩn đoán một tình huống thực tế trong khoảng 15–30 phút.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="25 phút"
+  prerequisites={["Liệt kê bài lý thuyết liên quan"]}
+  lang="vi"
+/>
+
+## Mục tiêu bài Lab
+
+Liệt kê rõ kết quả đầu ra quan sát được sau khi hoàn thành bài Lab.
+
+## Kiến trúc thực hành
+
+```mermaid
+flowchart LR
+    CLIENT["Client / Browser"] --> PROXY["Reverse Proxy"]
+    PROXY --> APP["Service / Container"]
+```
+
+## Bước 1: Chuẩn bị môi trường
+
+```bash
+mkdir -p ~/lab-xx && cd ~/lab-xx
+```
+
+## Bước 2: Triển khai & Kiểm chứng
+
+```bash
+# Lệnh chạy và kiểm tra kết quả
+```
+
+## Dọn dẹp môi trường (Cleanup)
+
+```bash
+# Lệnh xóa container/file tạm sau khi làm xong bài Lab
+```
+
+<LabChecklist
+  id="lab-xx-slug"
+  title="Checklist hoàn thành bài Lab"
+  lang="vi"
+  items={[
+    "Khởi chạy dịch vụ thành công",
+    "Kiểm chứng hoạt động đúng như mục tiêu đề ra",
+    "Dọn dẹp tài nguyên sạch sẽ sau khi hoàn tất"
+  ]}
+/>

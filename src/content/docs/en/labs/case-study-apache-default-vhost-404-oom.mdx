@@ -1,0 +1,107 @@
+---
+title: "Lab 08 (Case Study): VPS Overload & Cascading OOM-Kills from Bare-IP Bot Scans Hitting Apache Default VirtualHost"
+description: Forensics of a cascading 503/504 and OOM-kill outage affecting 6 of 7 websites on an Ubuntu 24.04 aaPanel VPS (Apache + PHP-FPM 7.4 + MariaDB) caused by missing *:443 catch-all and bare-IP :80 redirect, resolved with 403 default VirtualHost and UFW blocks.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 mins"
+  prerequisites={["Apache VirtualHost, TLS SNI & .htaccess", "Linux kern.log, PHP-FPM slow log & MySQL slow query triage"]}
+  lang="en"
+/>
+
+## 1. Context & Cascading OOM-Kills Across a 7-Site VPS
+
+An Ubuntu 24.04 VPS (`4` vCPU, `5.8 GiB` RAM, **`0 B` Swap**) running aaPanel (`Apache 2.4.62` + `PHP-FPM 7.4` & `8.3` + `MariaDB`) hosting `7` sites experienced prolonged overload (`load average: 0.77, 13.14, 27.79`) and **`12` OOM-Kill events** over two weeks.
+
+Correlating `kern.log`, `php-fpm/74/slow.log`, and `mysql-slow.log` (`141 MB`) connected three linked bottlenecks:
+- **Repeated OOM-Kills:** The kernel repeatedly killed `mariadbd` (`PID 708411`, `720933`) and `php-fpm` (`PID 708348`, `708349`, `720569`).
+- **PHP-FPM 7.4 hitting the 100s execution timeout:** `105/108` recent slow traces came from `<DOMAIN_1>`, stalling inside `mysqli_query()` via `redirect-redirection` (`irrp-db-manager.php:728`).
+- **MariaDB full-table lock (`108,135` rows):** `389/406` recent slow queries targeted `<DB_1>` — notably `UPDATE wp_irrp_redirection_logs ... WHERE request_url = 'https://<SERVER_IP>/production/.env/'` taking **`21.89s`** (`Lock_time: 4.95s`).
+
+![Kernel OOM-Kill chain, PHP-FPM 7.4 slow trace, and 21.89s MariaDB table lock on wp_irrp_redirection_logs](/images/incidents/2026-12-17-apache-vhost-oom/01-oom-and-slow-logs.png)
+
+## 2. How Bare-IP Bot Scans Took Down 6 of 7 Hosted Websites
+
+```mermaid
+flowchart TD
+    BOT["Vulnerability bots scanning .env/_profiler on bare SERVER_IP (1295 hits)"] --> VH{"Apache 0.default.conf lacked :443 & htdocs/.htaccess redirected :80"}
+    VH -->|"All bare-IP & unknown-Host traffic"| D1["Routed directly into WordPress DOMAIN_1 (alphabetically first vhost)"]
+    D1 --> DB["redirect-redirection runs 21.89s UPDATE over 108k rows, locking MariaDB"]
+    DB --> POOL["Exhausts shared 50/50 PHP-FPM 7.4 worker pool (5.8 GiB RAM · 0 B Swap)"]
+    POOL --> IMPACT["6/7 PHP 7.4 sites hit 503/504 & OOM-Kill mariadbd/php-fpm (isolated PHP 8.3 DOMAIN_7 saw 0 errors)"]
+```
+
+Log quantification and `httpd -S` mapped the exact blast radius:
+1. **Blast radius followed PHP pool boundaries:** All `6` sites sharing `PHP-FPM 7.4` (`<DOMAIN_1>`–`<DOMAIN_6>`) hit `503`/`504` and Apache `AH01075` timeouts; `<DOMAIN_7>` on an isolated `PHP-FPM 8.3` pool had **`0` `5xx` errors**.
+2. **Two bare-IP leaks into `<DOMAIN_1>`:**
+   - **Port `443`:** aaPanel's default `0.default.conf` only defined `<VirtualHost *:80>`, making `SSL.<DOMAIN_1>` (alphabetically first) the fallback `default server *:443`.
+   - **Port `80`:** `/www/server/apache/htdocs/.htaccess` contained `RewriteRule (.*) http://<DOMAIN_1>/$1 [L]`, forwarding every bare-IP HTTP hit straight into `<DOMAIN_1>`.
+
+![5xx impact across 6 of 7 websites, bare-IP scanner traffic, and default VirtualHost configuration leak](/images/incidents/2026-12-17-apache-vhost-oom/02-scope-and-default-vhost-cause.png)
+
+## 3. Phase 1 Remediation: Enforce `403` Catch-All on `:80/:443` & Block Scanners
+
+To cut off hostile scan amplification immediately before touching application plugins, all bare-IP and unknown-Host traffic was stopped at Apache before ever reaching PHP-FPM:
+
+1. **Generate a dedicated reject certificate (`CN=default.invalid`)** and add a `<VirtualHost *:443>` catch-all block returning `403` in `/www/server/panel/vhost/apache/0.default.conf`:
+
+```bash
+cp -a /www/server/panel/vhost/apache/0.default.conf /root/0.default.conf.bak_$(date +%Y%m%d_%H%M%S)
+openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+  -keyout /etc/ssl/private/default-reject.key \
+  -out /etc/ssl/certs/default-reject.crt \
+  -subj "/CN=default.invalid"
+```
+
+```apache
+<VirtualHost *:443>
+    ServerAdmin <ADMIN_EMAIL>
+    DocumentRoot "/www/server/apache/htdocs"
+    ServerName default.invalid
+    SSLEngine On
+    SSLCertificateFile /etc/ssl/certs/default-reject.crt
+    SSLCertificateKeyFile /etc/ssl/private/default-reject.key
+    ErrorLog "/www/wwwlogs/default_443_error_log"
+    CustomLog "/www/wwwlogs/default_443_access_log" combined
+    <Location />
+        Require all denied
+    </Location>
+</VirtualHost>
+```
+
+2. **Replace the port `80` redirect** in `/www/server/apache/htdocs/.htaccess` with `RewriteRule ^ - [F,L]` (`403`), validate with `apachectl -t` (`Syntax OK`), run `apachectl graceful`, and insert top-priority UFW deny rules (`ufw insert 1 deny from <ATTACKER_SCAN_IP_1> to any`).
+
+![UFW top deny rules and Apache 0.default.conf 403 catch-all on ports 80 and 443](/images/incidents/2026-12-17-apache-vhost-oom/03-remediation-issue1.png)
+
+## 4. Verification: Bare-IP `403` & All `7/7` Websites Healthy
+
+Post-change checks confirmed:
+- Bare-IP and unknown-Host requests on both HTTP and HTTPS return **`403`** directly from Apache (logged to `default_443_access_log`, zero PHP-FPM load).
+- `openssl s_client` returns `CN=default.invalid` without SNI and the real `<DOMAIN_1>` certificate with `-servername <DOMAIN_1>`.
+- All **`7/7` hosted domains** return **`HTTP 200` / `307`** cleanly while load average dropped to `0.78, 3.28, 17.01`:
+
+![Bare-IP 403 verification, SNI validation, and all 7 domains returning HTTP 200/307](/images/incidents/2026-12-17-apache-vhost-oom/04-verification-results.png)
+
+<Aside type="note" title="Recommended Phase 2 follow-ups (proposed to client)">
+After isolating bare-IP scans, the remaining structural fixes are: disable 404 DB logging in <code>redirect-redirection</code> and prune <code>wp_irrp_redirection_logs</code>, disable internal <code>WP_CRON</code> (~36k loopback hits/month), provision <code>2 GiB</code> Swap, right-size <code>pm.max_children</code>, and separate busy sites into dedicated PHP-FPM pools.
+</Aside>
+
+## 5. Multi-Site Apache / aaPanel Hardening Checklist
+
+<LabChecklist
+  id="lab-08-case-study-apache-default-vhost-oom-en"
+  title="Multi-Site Apache Default VirtualHost & OOM Prevention Checklist"
+  lang="en"
+  items={[
+    "Verify httpd -S assigns an explicit 403 catch-all default server (CN=default.invalid) to BOTH *:80 and *:443",
+    "Remove any htdocs/.htaccess rule redirecting bare-IP traffic to a production WordPress site",
+    "Insert scanner UFW deny rules at position 1 (ufw insert 1) above generic ALLOW IN Anywhere rules",
+    "Disable synchronous MySQL 404 logging in redirect plugins on high-traffic WordPress sites",
+    "Isolate high-traffic domains into separate PHP-FPM pools and provision at least 2 GiB Swap on 6 GiB VPS hosts"
+  ]}
+/>

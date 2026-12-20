@@ -1,0 +1,85 @@
+---
+title: "Lab 02 (Case Study): Production Architecture of wiki.laptc.cloud"
+description: Walk through the real production architecture behind the wiki you are reading — Astro Starlight, Multi-stage Docker, Nginx, and Caddy Reverse Proxy on Ubuntu VPS.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="20 mins"
+  prerequisites={["Nginx, Caddy, Reverse Proxy & HTTPS/TLS", "Docker Compose, Volumes & Container Networking"]}
+  lang="en"
+/>
+
+## 1. Big Picture
+
+Instead of relying on abstract examples, this Case Study dissects **the exact production stack serving `https://wiki.laptc.cloud/`**. The design focuses on three goals:
+- **Sub-second loads & minimal attack surface**: Every wiki page compiles to static HTML/CSS/JS plus a local Pagefind search index (no database, no dynamic backend exposed to SQL injection).
+- **Clean co-tenancy on a multi-service VPS**: Shares ports `80/443` alongside other applications through a single central reverse proxy (`weng_caddy`).
+- **Predictable deployments & cache precision**: Hashed assets are cached for 1 year, while HTML documents always revalidate after each deployment.
+
+## 2. Production Architecture Diagram
+
+```mermaid
+flowchart LR
+    USER["Reader (HTTPS / HTTP2)"] -->|"DNS A: wiki.laptc.cloud"| CADDY["weng_caddy (Caddy 2 Alpine - Port 80/443)"]
+    CADDY -->|"TLS Termination + Security Headers + 403 Sensitive Paths"| NET["Docker Network: weng_network"]
+    NET -->|"http://wiki_app:80"| NGINX["wiki_app (Nginx 1.27 Alpine)"]
+    NGINX -->|"/_astro/* -> 1-year Cache"| STATIC["Static Dist (Astro Starlight + Pagefind)"]
+    NGINX -->|"/* -> Cache no-cache"| STATIC
+    NGINX -->|"GET /healthz -> 200 ok"| HC["Docker Healthcheck"]
+```
+
+## 3. Layer-by-Layer Breakdown
+
+### Layer 1: Static Build with Astro Starlight + Pagefind + Mermaid
+- All MDX documents compile at build time (`npm run build`) into static HTML inside `dist/`.
+- The **Pagefind** search index is generated directly inside `dist/pagefind/`, giving readers fast full-text search without operating Elasticsearch or Algolia in RAM.
+- Mermaid diagrams are transformed into `<pre class="mermaid">` blocks during the build and rendered into interactive SVGs cleanly on the client.
+
+### Layer 2: Multi-stage `Dockerfile` Packaging
+The image build splits into two stages to keep build tools out of runtime:
+- **`builder` stage (`node:24-alpine`)**: Installs dependencies cleanly with `npm ci` and runs `npm run build`.
+- **`runtime` stage (`nginx:1.27-alpine`)**: Copies only `deploy/nginx.conf` and `dist/` into Nginx, excluding Node.js and raw Markdown sources from the final image.
+- **Built-in healthcheck**: Polls `http://127.0.0.1/healthz` every 30 seconds so Docker tracks service health automatically.
+
+### Layer 3: Internal Nginx Caching & Port Binding
+- **`/_astro/`**: Content-hashed JS/CSS bundles use `Cache-Control: public, max-age=31536000, immutable`.
+- **`/` (HTML)**: Uses `Cache-Control: no-cache` so browsers always validate ETags and display newly published articles immediately on reload.
+- **Loopback-only host bind**: `127.0.0.1:8080:80` ensures port `8080` is never exposed on public interfaces; public traffic enters strictly via `weng_caddy` over `weng_network`.
+
+### Layer 4: Edge Ingress via Caddy Reverse Proxy
+- Automatically issues and renews **Let's Encrypt TLS** certificates with HTTP/2 and HTTP/3 (`alt-svc`).
+- Drops requests to sensitive paths (`*.env*`, `Dockerfile`, `Caddyfile`, `/.*`) at the edge with `403 Access Denied`.
+- Writes rotating JSON access logs (`roll_size 10MB`, `roll_keep 5`) to prevent disk exhaustion on the VPS.
+
+## 4. Operational Lessons Learned
+
+1. **Preserve inodes on bind-mounted single files (`Caddyfile`)**:
+   - `/opt/weng/Caddyfile` is bind-mounted from the host into `weng_caddy`. Writing a temp file and overwriting with `mv` changes the host inode while the container remains attached to the old inode.
+   - **Correct workflow**: Always create a backup copy with `cp`, edit `/opt/weng/Caddyfile` in-place, run `docker exec weng_caddy caddy validate --config /etc/caddy/Caddyfile`, then run `caddy reload` with zero dropped connections.
+2. **Never apply long `immutable` caching globally to HTML**:
+   - Applying `max-age=2592000` uniformly without separating HTML from hashed assets traps visitors on stale content after publishing edits.
+3. **Sync cleanly without `rsync` on minimal hosts**:
+   - Piping `COPYFILE_DISABLE=1 tar ... | ssh ... tar -xzf -` transfers sources rapidly while avoiding macOS `._*` AppleDouble metadata files.
+
+<Aside type="tip" title="Reuse this Blueprint">
+You can adapt the exact <code>Dockerfile</code>, <code>deploy/nginx.conf</code>, and <code>docker-compose.yml</code> pattern from this lab as a production template for your own technical wiki or static portfolio.
+</Aside>
+
+## 5. Knowledge Self-Check
+
+<LabChecklist
+  id="lab-02-case-study-wiki"
+  title="wiki.laptc.cloud Architecture Checklist"
+  lang="en"
+  items={[
+    "Explain why multi-stage Docker builds keep the wiki_app runtime image lightweight and lower risk",
+    "Distinguish Cache-Control policies between /_astro/* (immutable) and /*.html (no-cache)",
+    "Describe how shared bridge network weng_network lets Caddy reach wiki_app:80 without exposing port 8080",
+    "Apply the inode-preserving edit, validate, and reload workflow for bind-mounted Caddy config files"
+  ]}
+/>

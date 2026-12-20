@@ -1,0 +1,143 @@
+---
+title: "Docker Compose, Volumes & Container Networking"
+description: Điều phối nhiều container (Proxy, App, Database) bằng một file docker-compose.yml duy nhất, giữ dữ liệu bền vững với Volumes và kết nối qua tên service.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="25 phút"
+  prerequisites={["Docker cơ bản & Viết Multi-stage Dockerfile"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Trong thực tế, một ứng dụng ít khi chỉ có 1 container đơn lẻ. Bạn thường cần **Web App + Database (PostgreSQL/MariaDB) + Cache (Redis) + Reverse Proxy**. Nếu chạy từng lệnh `docker run` dài ngoằng bằng tay, chỉ vài ngày sau bạn sẽ quên mất mình đã truyền biến môi trường hay mount thư mục nào.
+
+Ngoài ra, mặc định **dữ liệu ghi bên trong container sẽ mất sạch khi container bị xóa**. Bạn cần **Docker Compose** và **Volumes** để vận hành hệ thống nhiều container một cách chuyên nghiệp và bền vững.
+
+## 2. Khái niệm cốt lõi
+
+### Docker Volumes vs Bind Mounts
+
+- **Named Volume** (ví dụ `pg_data:/var/lib/postgresql/data`): Do Docker tự quản lý trong `/var/lib/docker/volumes/`. Phù hợp nhất cho **Database** vì hiệu năng tốt, ít lỗi phân quyền trên host.
+- **Bind Mount** (ví dụ `./nginx.conf:/etc/nginx/conf.d/default.conf:ro`): Gắn trực tiếp một file/thư mục cụ thể trên máy host vào trong container. Phù hợp cho **file cấu hình** hoặc thư mục code khi dev.
+
+### Container Networking (Kết nối bằng tên Service)
+
+Khi các container nằm trong **cùng một Docker network** (không dùng mạng `bridge` mặc định cũ), Docker tích hợp sẵn **Internal DNS**: container `app` chỉ cần kết nối tới hostname `db:5432` thay vì phải dò địa chỉ IP `172.x.x.x` vốn có thể thay đổi mỗi lần restart.
+
+```mermaid
+flowchart LR
+    PROXY["Reverse Proxy (weng_caddy)"] -->|"http://wiki_app:80"| APP["Web App (app:8080)"]
+    APP -->|"postgres://db:5432"| DB["PostgreSQL (db:5432)"]
+    DB --- VOL[("Named Volume (pg_data)")]
+```
+
+## 3. Thực hành từng bước
+
+### Bước 1: Cấu trúc một file `docker-compose.yml` chuẩn production
+
+Dưới đây là mẫu `docker-compose.yml` cho một ứng dụng Web + PostgreSQL có đầy đủ healthcheck, giữ dữ liệu bền vững và giới hạn dung lượng log:
+
+```yaml
+name: my-stack
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: mystack_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: appdb
+      POSTGRES_USER: appuser
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Chua khai bao DB_PASSWORD trong .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U appuser -d appdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - app_net
+
+  web:
+    image: nginx:1.27-alpine
+    container_name: mystack_web
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - app_net
+
+volumes:
+  pg_data:
+
+networks:
+  app_net:
+```
+
+Điểm sáng trong cấu hình trên:
+- `${DB_PASSWORD:?...}`: Bắt buộc phải có biến `DB_PASSWORD` trong file `.env`, không hardcode mật khẩu vào Git.
+- `depends_on` + `condition: service_healthy`: Container `web` chỉ khởi động sau khi `db` thực sự sẵn sàng nhận kết nối (`pg_isready`), không chỉ mới bật container.
+- `logging` với `max-size: "10m"` và `max-file: "3"`: Ngăn file log JSON của Docker phình to làm đầy sạch ổ cứng VPS theo thời gian.
+
+### Bước 2: Các lệnh vận hành Docker Compose hàng ngày
+
+```bash
+# Khởi tạo (và build nếu có sửa Dockerfile) ở chế độ nền
+docker compose up -d --build
+
+# Xem trạng thái tất cả service trong stack
+docker compose ps
+
+# Theo dõi log gộp của các service (-f: realtime)
+docker compose logs -f --tail 50
+
+# Chỉ khởi động lại một service
+docker compose restart web
+
+# Tắt và gỡ bỏ container + network (CHÚ Ý: vẫn giữ nguyên Named Volume!)
+docker compose down
+```
+
+<Aside type="caution" title="Cảnh giác với cờ -v khi chạy docker compose down">
+Không bao giờ thêm cờ <code>-v</code> (<code>docker compose down -v</code>) trên môi trường có dữ liệu thật nếu bạn không chủ định xóa trắng toàn bộ database, vì <code>-v</code> sẽ xóa sạch các Named Volume!
+</Aside>
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Dùng `localhost` bên trong container để gọi container khác**: Trong container `web`, `localhost` là chính container `web`. Để gọi database, phải dùng tên service (`db`), ví dụ `postgresql://appuser:...@db:5432/appdb`.
+- **Quên gắn chung external network cho Reverse Proxy**: Nếu Caddy/Nginx nằm ở stack khác, hãy khai báo `external: true` cho network chung (như `weng_network`) ở cả hai file compose để proxy gọi được tên container của app.
+- **Sửa file cấu hình bind-mount bằng lệnh thay đổi inode (như `mv` hoặc editor tạo file tạm)**: Khi mount 1 file đơn lẻ (ví dụ `./Caddyfile:/etc/caddy/Caddyfile`), container giữ tham chiếu theo inode cũ. Hãy chỉnh sửa trực tiếp nội dung file hoặc `restart`/`reload` đúng cách.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+`docker-compose.yml` biến toàn bộ kiến trúc nhiều container thành một file văn bản rõ ràng, dễ kiểm soát phiên bản, có healthcheck, log rotation và lưu trữ bền vững bằng Volumes.
+
+<LabChecklist
+  id="docker-compose-and-networking"
+  title="Checklist thực hành Docker Compose"
+  lang="vi"
+  items={[
+    "Phân biệt được Named Volume (cho DB) và Bind Mount (cho config)",
+    "Hiểu cơ chế gọi nhau bằng tên service trong cùng Docker network thay vì localhost",
+    "Biết tác dụng của healthcheck + depends_on (condition: service_healthy)",
+    "Nắm được quy tắc cấu hình log rotation và tránh dùng nhầm docker compose down -v"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 05: Git cho vận hành & Pipeline CI/CD với GitHub Actions](/cicd/git-and-github-actions/)

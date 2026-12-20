@@ -1,0 +1,105 @@
+---
+title: "Lab 04 (Case Study): Resolving PHP-FPM HTTP 503 Caused by Linux OOM-Killer & Zero Swap"
+description: Root-cause investigation and recovery of an Apache + PHP-FPM 7.4 HTTP 503 outage on a 5.8 GiB Ubuntu 22.04 VPS with zero Swap, worker capacity math, and systemd resilience hardening.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="25 mins"
+  prerequisites={["Linux process management, systemd & journalctl", "Apache/Nginx & PHP-FPM tuning"]}
+  lang="en"
+/>
+
+## 1. Context & Outage Symptoms
+
+On an Ubuntu 22.04 production server (4 vCPU, 5.8 GiB RAM, **0 B Swap**) running Apache + PHP-FPM 7.4 (`<DOMAIN>`), all dynamic routes began returning **`HTTP 503 Service Unavailable`** even though Apache remained reachable on ports 80/443.
+
+Inspecting `php-fpm-74.service` and Apache error logs revealed that `systemd` had stopped the PHP-FPM daemon with `failed (Result: oom-kill)`, leaving Apache unable to reach `/tmp/php-cgi-74.sock` (`AH02454`):
+
+![Apache 503 AH02454 and systemd reporting php-fpm-74 failed due to OOM-kill](/images/incidents/2026-12-09/01-apache-php-503-error.png)
+
+## 2. Forensics Across Syslog & PHP-FPM Logs
+
+```mermaid
+flowchart TD
+    BOT["Sudden bot traffic burst (241 req/min)"] --> APACHE["Apache forwards requests to /tmp/php-cgi-74.sock"]
+    APACHE --> FPM["PHP-FPM scales toward pm.max_children = 150 (~7.5 GB RSS ceiling)"]
+    FPM --> OOM{"Only 5.8 GiB physical RAM · 0 B Swap"}
+    OOM -->|"Memory exhausted"| KILL["Linux OOM-Killer terminates mariadbd (twice) & php-fpm (PID 150740)"]
+    KILL --> DOWN["php-fpm-74.service enters failed (Result: oom-kill)"]
+    DOWN --> HTTP503["Apache logs AH02454 -> HTTP 503 across site"]
+```
+
+Cross-checking `/var/log/syslog` and `/www/server/php/74/var/log/php-fpm.log` confirmed three compounding causes:
+1. **Oversized pool ceiling (`pm.max_children = 150`)**: At ~40–50 MB RSS per worker, PHP-FPM could demand ~7.5 GB of RAM on a 5.8 GiB host.
+2. **Zero Swap safety net (`0 B`)**: When bot traffic spiked to 241 req/min, the Linux kernel had no swap headroom and triggered OOM-Killer—killing `mariadbd` twice (`PID 639075`, `650210`) before terminating `php-fpm` (`PID 150740`).
+3. **No automatic unit recovery**: Without `Restart=on-failure`, the service remained halted after the OOM event until manual intervention.
+
+![Syslog evidence of OOM-Killer terminating mariadbd and php-fpm after hitting max_children 150](/images/incidents/2026-12-09/02-oom-killer-syslog.png)
+
+## 3. Remediation & Worker Sizing Formula
+
+### Step 1: Provision a 2 GiB Swapfile
+
+```bash
+fallocate -l 2G /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+sysctl vm.swappiness=10
+```
+
+### Step 2: Right-Size PHP-FPM & OPcache
+
+Reserving ~2.0 GiB for Linux, Apache, and MariaDB leaves ~2.0 GiB safe working memory for PHP-FPM (~50 MB/worker → safe ceiling of **`40`** children):
+
+```ini
+pm = dynamic
+pm.max_children = 40
+pm.start_servers = 8
+pm.min_spare_servers = 4
+pm.max_spare_servers = 16
+pm.max_requests = 500
+```
+
+We also verified `display_errors = Off` and allocated `opcache.memory_consumption = 512` MB to shorten per-request execution time.
+
+### Step 3: Enable Automatic Recovery in `systemd`
+
+Add a drop-in override via `systemctl edit php-fpm-74.service`:
+
+```ini
+[Service]
+Restart=on-failure
+RestartSec=3s
+OOMPolicy=stop
+```
+
+<Aside type="tip" title="Validate configuration syntax before reload">
+Always run <code>/www/server/php/74/sbin/php-fpm -tt</code> to validate pool syntax before restarting PHP-FPM on live traffic.
+</Aside>
+
+## 4. Post-Fix Verification
+
+After enabling the 2 GiB `/swapfile`, setting `pm.max_children = 40` and `max_requests = 500`, verifying syntax with `php-fpm -tt`, and running `curl -skI https://<DOMAIN>/`, the origin cleanly returned **`HTTP/2 200`**:
+
+![Post-fix verification showing 2 GiB Swap, pm.max_children=40, and HTTP/2 200](/images/incidents/2026-12-09/03-fix-and-verify.png)
+
+## 5. Prevention Checklist
+
+<LabChecklist
+  id="lab-04-case-study-php-fpm-oom-en"
+  title="PHP-FPM & RAM OOM Prevention Checklist"
+  lang="en"
+  items={[
+    "Provision at least 2 GiB Swap or zram with conservative vm.swappiness on production VPS hosts",
+    "Size pm.max_children using (Allocated PHP RAM / Avg worker RSS) instead of leaving high defaults",
+    "Set pm.max_requests (e.g. 500) to recycle workers against long-lived memory growth",
+    "Configure systemd Restart=on-failure for PHP-FPM and monitor OOM events via journalctl"
+  ]}
+/>

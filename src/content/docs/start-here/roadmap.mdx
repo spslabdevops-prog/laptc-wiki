@@ -1,0 +1,85 @@
+---
+title: Lộ trình học SysAdmin / DevOps cho người mới
+description: Hiểu đúng bản chất IT Infrastructure, System Administration và DevOps để chọn đúng thứ tự học từ con số 0.
+---
+
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="10 phút"
+  prerequisites={[]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Người mới bước chân vào mảng hạ tầng thường dễ bị choáng ngợp bởi hàng chục từ khóa: *Linux, Docker, Kubernetes, Terraform, CI/CD, Prometheus, AWS...* Nếu nhảy thẳng vào Kubernetes hay Terraform khi chưa hiểu Linux hoạt động thế nào, hoặc chưa phân biệt được port với DNS, bạn sẽ rất nhanh nản khi gặp lỗi vì không biết bắt đầu kiểm tra từ đâu.
+
+Bài viết này giúp bạn nhìn rõ bức tranh tổng thể và đi đúng thứ tự: **nắm vững nền tảng trước, học công cụ sau**.
+
+## 2. Khái niệm cốt lõi
+
+### Phân biệt nhanh 3 khái niệm hay bị nhầm
+
+| Khái niệm | Trọng tâm công việc | Ví dụ thực tế |
+| :--- | :--- | :--- |
+| **IT Infrastructure** | Toàn bộ nền móng phần cứng, mạng, hệ điều hành, lưu trữ để hệ thống chạy được. | Server, Switch, DNS, Firewall, Cloud VPS, Object Storage. |
+| **System Administration (SysAdmin)** | Cài đặt, cấu hình, bảo trì, backup, giám sát và xử lý sự cố cho máy chủ & dịch vụ. | Cấp quyền user, cấu hình Nginx, gia hạn SSL, xem log khi server quá tải. |
+| **DevOps** | Văn hóa & quy trình tự động hóa cầu nối giữa viết code (Dev) và vận hành (Ops). | Viết Dockerfile, dựng GitHub Actions CI/CD, quản lý hạ tầng bằng code (IaC). |
+
+> Thực tế ở nhiều công ty vừa và nhỏ, ranh giới này giao thoa rất mạnh: làm DevOps giỏi vẫn phải nắm chắc kiến thức SysAdmin và Networking.
+
+### Sơ đồ lộ trình 4 giai đoạn trên LapTC Wiki
+
+```mermaid
+flowchart TD
+    S1["Giai đoạn 1: Nền tảng (Linux & Networking)"] --> S2["Giai đoạn 2: Dịch vụ & Đóng gói (Nginx & Docker)"]
+    S2 --> S3["Giai đoạn 3: Tự động hóa & Cloud (Git, CI/CD, IaC)"]
+    S3 --> S4["Giai đoạn 4: Vận hành bền vững (Monitoring, Backup, Security)"]
+
+    S1 --- N1["FHS, Permissions, systemd, IP/Subnet, DNS, SSH"]
+    S2 --- N2["Reverse Proxy, HTTPS/TLS, Dockerfile, Compose"]
+    S3 --- N3["Git Flow, GitHub Actions, VPS, 3-2-1 Backup"]
+    S4 --- N4["Logs, Metrics, Uptime, Firewall, Hardening"]
+```
+
+## 3. Thực hành từng bước: Cách học hiệu quả trên Wiki
+
+Thay vì đọc lướt lý thuyết, hãy áp dụng quy trình 4 bước cho mỗi bài học:
+
+1. **Mở sẵn terminal Lab**: Luôn gõ lại lệnh trên máy Ubuntu thật hoặc VM cục bộ (xem bài [Chuẩn bị môi trường Lab](/start-here/lab-setup/)).
+2. **Đọc kỹ phần giải thích tham số**: Ví dụ khi gặp `ls -la`, hãy nhớ `-l` là dạng danh sách chi tiết và `-a` là hiện cả file ẩn.
+3. **Chủ động làm hỏng trong Lab**: Thử tắt một dịch vụ, đổi sai quyền file hoặc cấu hình sai port để quan sát thông báo lỗi thật. Kỹ năng debug hình thành từ đây.
+4. **Ghi chú lại bằng ngôn ngữ của bạn**: Mỗi cuối tuần, tự tóm tắt lại những lệnh bạn dùng nhiều nhất hoặc các lỗi đã gặp.
+
+### Đề xuất nhịp độ học cho người mới
+
+- **Tuần 1–2**: Module `00. Bắt đầu` và `01. Nền tảng Linux` — làm chủ terminal, file, quyền và `systemd`.
+- **Tuần 3–4**: Module `02. Mạng máy tính` — hiểu IP, DNS, HTTP/HTTPS, SSH và đọc kết nối mạng.
+- **Tuần 5–6**: Module `03. Web Server` và `04. Container & Docker` — tự đưa một trang web thật chạy qua HTTPS.
+- **Tuần 7+**: Module `05` đến `08` — tự động hóa deploy, giám sát và gia cố bảo mật.
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Học nhảy cóc sang công cụ phức tạp**: Chưa hiểu Docker networking và systemd đã học Kubernetes -> khi Pod không kết nối được, không biết debug network namespace hay DNS.
+- **Chỉ copy/paste lệnh không đọc output**: Bỏ qua thông báo lỗi đỏ trên terminal rồi chạy tiếp bước sau khiến lỗi chồng lỗi.
+- **Ngại đọc log**: Khi dịch vụ lỗi, thói quen tốt nhất là tìm file log (`/var/log/...` hoặc `journalctl`) trước khi lên mạng tìm cách cài lại từ đầu.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Bạn không cần biết tất cả mọi công cụ để bắt đầu. Chỉ cần một môi trường Linux nhỏ ngay trên laptop, sự tò mò và thói quen đọc kỹ output từ hệ thống.
+
+<LabChecklist
+  id="start-here-roadmap"
+  title="Checklist khởi động lộ trình"
+  lang="vi"
+  items={[
+    "Hiểu sự khác nhau giữa IT Infrastructure, System Administration và DevOps",
+    "Xác định mục tiêu học theo 4 giai đoạn từ nền tảng đến vận hành",
+    "Sẵn sàng chuyển sang bài tiếp theo để dựng môi trường Lab Linux tại nhà"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: [Chuẩn bị môi trường Lab Linux tại nhà](/start-here/lab-setup/)

@@ -1,0 +1,180 @@
+---
+title: "Tiến trình, Tài nguyên & Quản lý dịch vụ với systemd"
+description: Biết cách kiểm tra tiến trình đang chiếm CPU/RAM, dừng tiến trình treo và điều khiển dịch vụ chạy ngầm bằng systemctl và journalctl.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 phút"
+  prerequisites={["Cấu trúc thư mục & CLI cốt lõi", "Quản lý User, Group & Phân quyền"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Khi một website bỗng nhiên báo lỗi không truy cập được hoặc server phản hồi chậm rì, SysAdmin cần trả lời ngay 3 câu hỏi:
+1. Dịch vụ đó (`nginx`, `docker`, `postgresql`...) **còn đang chạy hay đã crash**?
+2. Tiến trình nào đang **ăn hết CPU hoặc RAM**?
+3. **Log gần nhất** của dịch vụ nói lỗi gì?
+
+Trên các bản phân phối Linux hiện đại (Ubuntu, Debian, Rocky, AlmaLinux), **`systemd`** là trình quản lý hệ thống và dịch vụ trung tâm xử lý toàn bộ những việc này.
+
+## 2. Khái niệm cốt lõi
+
+- **Process (Tiến trình)**: Một chương trình đang được nạp vào RAM và chạy trên CPU, được gắn một mã số duy nhất gọi là **PID**.
+- **Daemon / Service**: Tiến trình chạy ngầm liên tục, không gắn với cửa sổ terminal của bạn (nếu bạn đóng SSH, nó vẫn tiếp tục chạy).
+- **`systemd` & `systemctl`**: `systemd` là tiến trình đầu tiên khởi động cùng Linux (`PID 1`). `systemctl` là công cụ dòng lệnh để bạn điều khiển các dịch vụ (*unit*) mà `systemd` quản lý.
+- **`journald` & `journalctl`**: Hệ thống ghi nhật ký tập trung đi kèm `systemd`, lưu log của kernel và toàn bộ các service.
+
+```mermaid
+flowchart TD
+    CMD["SysAdmin chạy lệnh systemctl"] --> SD["systemd (PID 1)"]
+    SD -->|"start / restart / stop"| SVC["Service Unit (nginx, ssh, docker)"]
+    SVC -->|"Ghi stdout / stderr"| JRN["journald (Kho log tập trung)"]
+    CMD2["SysAdmin chạy journalctl -u nginx"] --> JRN
+```
+
+### Các tín hiệu dừng tiến trình (`kill`)
+
+- **`SIGTERM` (`kill <PID>` hoặc `kill -15 <PID>`)**: Yêu cầu tiến trình **tự dọn dẹp và tắt lịch sự** (đóng file, ngắt kết nối DB an toàn). Luôn thử cách này trước.
+- **`SIGKILL` (`kill -9 <PID>`)**: Ép hệ điều hành **cắt ngang ngay lập tức** tiến trình bị treo cứng không phản hồi `SIGTERM`.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Quan sát tiến trình và tài nguyên (`ps`, `top`/`htop`, `free`)
+
+```bash
+# Xem tổng quan RAM còn trống (-h: hiển thị MB/GB dễ đọc)
+free -h
+
+# Liệt kê các tiến trình đang chạy và lọc theo từ khóa
+ps aux | head -n 15
+
+# Sắp xếp top 10 tiến trình chiếm nhiều RAM nhất
+ps aux --sort=-%mem | head -n 10
+```
+
+Output mẫu của `free -h`:
+
+```text
+               total        used        free      shared  buff/cache   available
+Mem:           3.8Gi       1.1Gi       1.4Gi        12Mi       1.5Gi       2.7Gi
+Swap:             0B          0B          0B
+```
+
+> **Mẹo đọc `free -h`**: Đừng hoảng khi thấy cột `free` nhỏ! Linux tận dụng RAM nhàn rỗi làm bộ đệm (`buff/cache`) để tăng tốc đọc đĩa và tự trả lại khi app cần. Chỉ số cần quan tâm là **`available`**.
+
+Để xem trực quan theo thời gian thực (bấm `q` để thoát):
+
+```bash
+htop || top
+```
+
+### Bước 2: Thử nghiệm chạy và dừng một tiến trình nền (`sleep`, `kill`)
+
+Tạo một tiến trình giả lập chạy 300 giây ở chế độ nền (`&`):
+
+```bash
+sleep 300 &
+ps aux | grep sleep
+```
+
+Lấy số **PID** ở cột thứ 2 (ví dụ `12345`) rồi dừng nó:
+
+```bash
+kill 12345
+# Kiểm tra lại xem tiến trình đã biến mất chưa
+pgrep -a sleep || echo "Da dung tien trinh"
+```
+
+### Bước 3: Quản lý dịch vụ bằng `systemctl` & đọc log với `journalctl`
+
+Kiểm tra dịch vụ SSH (`ssh` trên Ubuntu hoặc `sshd` trên RHEL) đang chạy trên máy Lab:
+
+```bash
+systemctl status ssh --no-pager
+```
+
+Output mẫu khi dịch vụ đang khỏe mạnh:
+
+```text
+● ssh.service - OpenBSD Secure Shell server
+     Loaded: loaded (/usr/lib/systemd/system/ssh.service; enabled; preset: enabled)
+     Active: active (running) since Fri 2026-11-27 08:10:02 +07; 1h 20min ago
+   Main PID: 892 (sshd)
+```
+
+Chú ý 2 trạng thái cực kỳ quan trọng trong output:
+- **`enabled` / `disabled`**: Dịch vụ có **tự khởi động cùng server khi reboot** hay không.
+- **`active (running)` / `inactive (dead)` / `failed`**: Trạng thái **ngay lúc này** của dịch vụ.
+
+Bảng lệnh `systemctl` và `journalctl` dùng hàng ngày:
+
+| Thao tác | Lệnh chuẩn |
+| :--- | :--- |
+| Xem trạng thái service | `sudo systemctl status nginx` |
+| Khởi động / Dừng / Khởi động lại | `sudo systemctl start \| stop \| restart nginx` |
+| Tải lại cấu hình không ngắt kết nối | `sudo systemctl reload nginx` |
+| Bật / Tắt tự chạy khi khởi động máy | `sudo systemctl enable \| disable nginx` |
+| Xem 50 dòng log gần nhất của service | `sudo journalctl -u ssh -n 50 --no-pager` |
+| Theo dõi log mới theo thời gian thực | `sudo journalctl -u ssh -f` |
+| Lọc các dịch vụ đang bị lỗi (`failed`) | `systemctl --failed` |
+
+### Tham khảo: Cấu trúc một file `systemd` service tối giản
+
+Khi bạn tự viết một ứng dụng (Node.js, Python, Go) và muốn nó tự chạy ngầm + tự bật lại nếu crash, bạn tạo file `/etc/systemd/system/myapp.service`:
+
+```ini
+[Unit]
+Description=My Sample Web Application
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/myapp
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Sau khi tạo hoặc sửa file `.service`, luôn chạy:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now myapp
+```
+
+- `daemon-reload`: Báo `systemd` đọc lại các file cấu hình `.service` mới thay đổi.
+- `enable --now`: Vừa bật tự khởi động khi reboot, vừa `start` ngay lập tức.
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Bật `start` nhưng quên `enable`**: Dịch vụ chạy ngay lúc đó, nhưng tuần sau VPS khởi động lại thì website chết vì chưa `enable`. Hãy dùng `systemctl enable --now <service>`.
+- **Sửa file `.service` xong chỉ chạy `restart` mà quên `daemon-reload`**: `systemd` sẽ báo cảnh báo và vẫn chạy cấu hình cũ trong bộ nhớ.
+- **Lạm dụng `kill -9` ngay từ đầu**: Dừng ép database hoặc app đang ghi dữ liệu bằng `kill -9` có thể gây hỏng file hoặc mất dữ liệu chưa kịp flush xuống đĩa. Hãy luôn thử `kill <PID>` (hoặc `systemctl stop`) trước.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Nắm vững `free -h`, `ps aux`, `kill`, `systemctl` và `journalctl` giúp bạn làm chủ vòng đời của mọi tiến trình và dịch vụ chạy trên máy chủ Linux.
+
+<LabChecklist
+  id="linux-processes-and-systemd"
+  title="Checklist thực hành Tiến trình & systemd"
+  lang="vi"
+  items={[
+    "Đọc đúng lượng RAM khả dụng (available) bằng free -h",
+    "Khởi chạy một tiến trình nền (sleep 300 &), tìm PID và dừng lại bằng lệnh kill",
+    "Kiểm tra trạng thái dịch vụ ssh bằng systemctl status và xem log bằng journalctl -u ssh -n 20",
+    "Phân biệt được enabled/disabled với active/inactive và biết khi nào cần daemon-reload"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 02: IP, Subnet (CIDR), Port & Cách DNS hoạt động](/networking/ip-subnet-dns/)

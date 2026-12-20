@@ -1,0 +1,90 @@
+---
+title: LapTC Wiki
+description: Kiến thức nền tảng về Quản trị Hệ thống Linux, Mạng máy tính, Docker và Hạ tầng CNTT dành cho người mới bắt đầu.
+template: splash
+head:
+  - tag: title
+    content: LapTC Wiki — Tài liệu Hệ thống
+hero:
+  title: Làm chủ Hạ tầng từ con số 0
+  tagline: Tài liệu Quản trị Hệ thống, Networking, Docker và Reverse Proxy viết dễ hiểu cho người mới — kết hợp giải thích bản chất, sơ đồ trực quan và bài lab thực hành ngay trên máy cá nhân.
+  actions:
+    - text: Bắt đầu lộ trình
+      link: /start-here/roadmap/
+      icon: right-arrow
+      variant: primary
+    - text: Nhập môn Linux
+      link: /linux/filesystem-and-cli/
+      icon: open-book
+      variant: secondary
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Bốn trụ cột nền tảng
+
+Không học thuộc lòng lệnh một cách máy móc. Mỗi chủ đề trên **LapTC Wiki** giúp bạn hiểu *tại sao hệ thống hoạt động như vậy*, thấy rõ luồng dữ liệu qua sơ đồ, và tự tay kiểm chứng trên terminal.
+
+<CardGrid>
+  <Card title="01. Linux & Hệ điều hành" icon="linux">
+    Nắm vững cấu trúc thư mục FHS, phân quyền <code>chmod/chown</code>, quản lý tiến trình, <code>systemd</code> và đọc log với <code>journalctl</code>.
+  </Card>
+  <Card title="02. Mạng máy tính thực chiến" icon="random">
+    Hiểu IP, Subnet/CIDR, DNS, HTTP/HTTPS, SSH Key và tường lửa <code>ufw</code> thông qua <code>dig</code>, <code>curl</code>, <code>ss</code>.
+  </Card>
+  <Card title="03. Web Server & Container" icon="seti:docker">
+    Triển khai ứng dụng bài bản với Nginx, Caddy, Reverse Proxy, SSL tự động, Multi-stage Dockerfile và Docker Compose.
+  </Card>
+  <Card title="04. CI/CD, Backup & Bảo mật" icon="rocket">
+    Tự động hóa kiểm tra/build với GitHub Actions, chiến lược Backup 3-2-1, Troubleshooting 60 giây và Hardening VPS.
+  </Card>
+</CardGrid>
+
+## Lộ trình học tổng quan
+
+```mermaid
+flowchart LR
+    A["00. Bắt đầu & Lab"] --> B["01. Linux cơ bản"]
+    B --> C["02. Networking"]
+    C --> D["03. Web Server & SSL"]
+    D --> E["04. Docker & Compose"]
+    E --> F["05. Git & CI/CD"]
+    F --> G["06. Cloud, Backup & IaC"]
+    G --> H["07. Monitoring & Debug"]
+    H --> I["08. Security Hygiene"]
+```
+
+## Khám phá nhanh theo nhu cầu
+
+<CardGrid>
+  <LinkCard
+    title="Lộ trình học Quản trị Hệ thống cho người mới"
+    description="Phân biệt nền tảng IT Infrastructure, Linux SysAdmin và thứ tự học hiệu quả tránh bị ngợp công cụ."
+    href="/start-here/roadmap/"
+  />
+  <LinkCard
+    title="Từ điển thuật ngữ cốt lõi (30+ khái niệm)"
+    description="Tra cứu nhanh Kernel, CIDR, NAT, TLS Termination, Volume, IaC, Idempotency bằng tiếng Việt dễ hiểu."
+    href="/start-here/glossary/"
+  />
+  <LinkCard
+    title="Chuẩn bị môi trường Lab Linux tại nhà"
+    description="Cài đặt Ubuntu 24.04 trên Windows (WSL2), macOS (Multipass) hoặc Linux chỉ trong 15 phút."
+    href="/start-here/lab-setup/"
+  />
+  <LinkCard
+    title="Cheatsheets tra cứu lệnh nhanh"
+    description="Bảng lệnh Linux CLI, systemd, Networking, Docker Compose, Nginx & Caddy sẵn sàng copy."
+    href="/cheatsheets/"
+  />
+  <LinkCard
+    title="Case Study: Kiến trúc vận hành wiki.laptc.cloud"
+    description="Xem chính hệ thống phục vụ trang wiki này hoạt động ra sao với Astro, Docker, Nginx và Caddy HTTPS."
+    href="/labs/case-study-wiki-laptc-cloud/"
+  />
+  <LinkCard
+    title="English Edition"
+    description="Read the English documentation track for Linux CLI, roadmap, and quick cheatsheets."
+    href="/en/"
+  />
+</CardGrid>

@@ -1,0 +1,122 @@
+---
+title: "Lab 11 (Case Study): Kiến trúc Observability Prometheus, Grafana, Alertmanager & Custom Watchdog Exporter"
+description: Triển khai cụm giám sát tài nguyên gọn nhẹ dưới 700 MB RAM trên VPS Linux (Node Exporter, cAdvisor tối ưu cardinality, Prometheus 15 ngày, Alertmanager gửi Telegram và Custom Exporter /metrics trên SRE Watchdog v3.2) với bề mặt tấn công công khai bằng 0.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 phút"
+  prerequisites={["Docker Compose & mạng bridge nội bộ", "PromQL cơ bản & SSH Local Port Forwarding"]}
+  lang="vi"
+/>
+
+## 1. Bối cảnh & Yêu cầu thiết kế trên VPS đa dịch vụ
+
+Trên một máy chủ Linux vận hành hơn 20 container (`laptc.cloud` + cụm automation), việc chỉ dựa vào kiểm tra HTTP sống/chết của Uptime Kuma không đủ để phát hiện sớm **xu hướng cạn RAM/Swap**, **đĩa tăng đột biến sắp đầy trong 24 giờ**, hay **container restart vòng lặp**.
+
+Tuy nhiên, triển khai stack giám sát không cẩn thận có thể tự biến thành nguyên nhân gây **OOM-Kill** hoặc mở thêm cổng rò rỉ dữ liệu. Do đó kiến trúc Observability cho `laptc.cloud` tuân thủ 4 ràng buộc cứng:
+
+- **Tổng ngân sách RAM chặt (`mem_limit` bắt buộc):** Mọi container giám sát đều đặt trần RAM (`node-exporter` `64m`, `cadvisor` `128m`, `alertmanager` `64m`, `grafana` `256m`, `prometheus` `512m` với `--storage.tsdb.retention.time=15d`).
+- **Tối ưu cAdvisor cho môi trường >20 container:** Giảm chu kỳ thu thập xuống `--housekeeping_interval=30s`, bật `--docker_only=true --store_container_labels=false` và tắt các nhóm metric ít dùng (`percpu,sched,tcp,udp,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl`) để tránh phình cardinality.
+- **Bề mặt công khai bằng 0 (Zero Public Ports):** Prometheus (`127.0.0.1:9090`), Alertmanager (`127.0.0.1:9093`) và Grafana (`127.0.0.1:3000`) chỉ bind trên loopback và truy cập qua SSH Tunnel; `node-exporter` và `cadvisor` không mở cổng host nào mà scrape hoàn toàn trong mạng nội bộ `weng_network`.
+- **Tích hợp Custom Exporter từ SRE Watchdog v3.2:** Watchdog Python tự xuất endpoint `GET /metrics` (định dạng Prometheus `0.0.4`) cho Prometheus scrape qua gateway bridge nội bộ `172.20.0.1:9099` (đã khóa bởi UFW + IP allowlist tầng ứng dụng).
+
+## 2. Sơ đồ kiến trúc Observability & Luồng cảnh báo
+
+```mermaid
+flowchart LR
+    NE["obs_node_exporter (64m, host /proc /sys /rootfs ro)"] -->|"Scrape 30s (weng_network)"| PROM["obs_prometheus (512m, 15d retention, 127.0.0.1:9090)"]
+    CA["obs_cadvisor (128m, docker_only trimmed)"] -->|"Scrape 30s (weng_network)"| PROM
+    WD["SRE Watchdog v3.2 (172.20.0.1:9099/metrics)"] -->|"Scrape 30s (Bridge + UFW)"| PROM
+    PROM -->|"6 PromQL Alert Rules"| AM["obs_alertmanager (64m, 127.0.0.1:9093)"]
+    AM -->|"bot_token_file (UID 65534) -> Telegram"| TG["Telegram SRE Channel"]
+    PROM -->|"Provisioned Datasource"| GRAF["obs_grafana (256m, 127.0.0.1:3000)"]
+    OPS["SysAdmin Workstation"] -->|"ssh -L 3000:127.0.0.1:3000 root@VPS_IP"| GRAF
+```
+
+## 3. Custom Prometheus Exporter trên Watchdog v3.2 (`GET /metrics`)
+
+Thay vì dựng thêm một exporter rời bằng thư viện ngoài, `watchdog_unified.py` v3.2 xuất thẳng các chỉ số vận hành đặc thù bằng Python stdlib:
+
+- `laptc_containers_healthy` & `laptc_container_up{container,domain}`: theo dõi tức thời tình trạng 14 container lõi.
+- `laptc_watchdog_remediations_total`: đếm tổng số lần tự khởi động lại (self-healing) để phát hiện sớm dịch vụ hay treo.
+- `laptc_circuit_breaker_active_total` & `laptc_circuit_breaker_active{block_key}`: báo ngay khi bộ ngắt mạch bảo trì trên Portal Hub bị kích hoạt.
+- `laptc_sqlite_wal_bytes{database}` & `laptc_sqlite_wal_bytes_total`: theo dõi dung lượng file `-wal` của 7 CSDL SQLite sống nhằm phát hiện sớm tình trạng nghẽn checkpoint.
+
+Song song đó, Watchdog v3.2 khóa bảo mật 3 lớp: `ThreadingHTTPServer`, kiểm tra IP nguồn chỉ cho phép `127.0.0.0/8` & `172.16.0.0/12`, và xác thực `hmac.compare_digest` bằng `WATCHDOG_AUTH_TOKEN` trên các endpoint ghi (`/webhook`, `/test-alert`, `/trigger-wal-check`).
+
+## 4. 6 Quy tắc cảnh báo PromQL cốt lõi (`alert_rules.yml`)
+
+Các luật cảnh báo được thiết kế trực tiếp từ lịch sử sự cố thực tế (OOM-Kill, đầy đĩa, restart loop, mất Swap):
+
+```yaml
+groups:
+  - name: laptc_host_and_container_alerts
+    rules:
+      - alert: HostHighMemory
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 5m
+
+      - alert: HostDiskWillFillIn24h
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"}[6h], 24*3600) <= 0
+        for: 15m
+
+      - alert: HostHighInodeUsage
+        expr: (1 - (node_filesystem_files_free{mountpoint="/",fstype!="tmpfs"} / node_filesystem_files{mountpoint="/",fstype!="tmpfs"})) * 100 > 85
+        for: 10m
+
+      - alert: ContainerRestartLoop
+        expr: changes(container_start_time_seconds{name!=""}[15m]) > 3
+        for: 2m
+
+      - alert: HostSwapMissingOrHigh
+        expr: node_memory_SwapTotal_bytes == 0 or ((1 - (node_memory_SwapFree_bytes / clamp_min(node_memory_SwapTotal_bytes, 1))) * 100 > 80)
+        for: 10m
+
+      - alert: WatchdogCircuitBreakerActive
+        expr: laptc_circuit_breaker_active_total > 0
+        for: 1m
+```
+
+<Aside type="tip" title="Hai mẹo vận hành Alertmanager → Telegram không bị lỗi âm thầm">
+1. Alertmanager không tự nội suy biến môi trường trong <code>alertmanager.yml</code>: hãy dùng <code>bot_token_file: /etc/alertmanager/secrets/telegram_bot_token</code> gắn tệp quyền <code>0600</code> thuộc UID <code>65534:65534</code> (<code>nobody</code>) để tuyệt đối không lưu token trong Git.<br/>
+2. Đặt <code>parse_mode: ""</code> (văn bản thuần) cho receiver Telegram để các ký tự <code>&lt;</code> hoặc <code>&gt;</code> trong biểu thức/nhãn cảnh báo không làm Telegram Bot API trả lỗi <code>HTTP 400</code>.
+</Aside>
+
+## 5. Truy cập an toàn qua SSH Tunnel & Kiểm chứng
+
+Không mở cổng Grafana ra Internet; quản trị viên mở đường hầm mã hóa khi cần xem dashboard:
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 root@<VPS_IP>
+# Sau đó mở trình duyệt cục bộ: http://127.0.0.1:3000 (Grafana) hoặc http://127.0.0.1:9090 (Prometheus)
+```
+
+Kiểm chứng nhanh ngay trên VPS:
+
+```bash
+docker exec obs_prometheus promtool check rules /etc/prometheus/alert_rules.yml
+curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[^"]*"'
+curl -s http://127.0.0.1:9093/-/ready
+curl -s http://127.0.0.1:3000/api/health
+docker stats --no-stream obs_node_exporter obs_cadvisor obs_prometheus obs_alertmanager obs_grafana
+```
+
+## 6. Checklist nghiệm thu Observability Stack
+
+<LabChecklist
+  id="lab-11-case-study-observability-prometheus-grafana"
+  title="Checklist triển khai Prometheus, Grafana, Alertmanager & Watchdog Exporter"
+  lang="vi"
+  items={[
+    "Kiểm tra free -h và swapon --show trước khi triển khai; đặt mem_limit và log rotation (10m x 3) cho toàn bộ 5 container",
+    "Xác nhận toàn bộ cổng 9090, 9093, 3000 chỉ lắng nghe 127.0.0.1; node-exporter và cadvisor không publish cổng host",
+    "Chạy promtool check rules đạt SUCCESS và xác minh 4/4 scrape targets (prometheus, node-exporter, cadvisor, laptc-watchdog) đều UP",
+    "Tách token Telegram sang bot_token_file (UID 65534, chmod 600, gitignore) và kiểm tra Alertmanager trả Ready không lỗi log",
+    "Kiểm tra docker stats xác nhận tổng RAM tiêu thụ của cả cụm Observability dưới 700 MiB và dashboard Grafana tự động provision sẵn"
+  ]}
+/>

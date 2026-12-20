@@ -1,0 +1,88 @@
+---
+title: "Cheatsheet: Docker, Compose, Nginx & Caddy"
+description: Bảng tra cứu nhanh các lệnh Docker, Docker Compose, dọn dẹp dung lượng đĩa và cấu hình mẫu Nginx/Caddy Reverse Proxy.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="tip" title="Nguyên tắc an toàn trên VPS">
+Khi chạy container nằm sau Reverse Proxy, luôn bind port về <code>127.0.0.1:PORT:CONTAINER_PORT</code> (hoặc chỉ giao tiếp qua Docker network chung) để không vô tình mở cổng backend ra ngoài Internet.
+</Aside>
+
+## 1. Docker CLI hàng ngày
+
+| Mục đích | Lệnh |
+| :--- | :--- |
+| Liệt kê container đang chạy / tất cả | `docker ps` / `docker ps -a` |
+| Xem dung lượng sử dụng (Image, Container, Cache) | `docker system df` |
+| Xem 100 dòng log cuối & theo dõi tiếp | `docker logs -f --tail 100 <container>` |
+| Mở shell vào bên trong container đang chạy | `docker exec -it <container> sh` |
+| Kiểm tra trạng thái healthcheck & network | `docker inspect -f '{{.State.Health.Status}}' <container>` |
+| Dọn dẹp image rác `<none>` không còn dùng | `docker image prune -f` |
+| Xóa build cache cũ để giải phóng ổ đĩa | `docker builder prune -f` |
+
+## 2. Docker Compose
+
+| Mục đích | Lệnh |
+| :--- | :--- |
+| Build lại & chạy ngầm toàn bộ stack | `docker compose up -d --build` |
+| Xem trạng thái các service | `docker compose ps` |
+| Xem log gộp của một hoặc tất cả service | `docker compose logs -f --tail 50 <service>` |
+| Rebuild và thay thế chỉ một service | `docker compose up -d --build --no-deps <service>` |
+| Tắt stack (giữ nguyên dữ liệu Named Volume) | `docker compose down` |
+
+## 3. Snippet Reverse Proxy mẫu (Nginx vs Caddy)
+
+### Caddyfile (Tự động HTTPS Let's Encrypt)
+
+```caddyfile
+app.example.com {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+```
+
+Kiểm tra & tải lại không ngắt kết nối:
+
+```bash
+docker exec weng_caddy caddy validate --config /etc/caddy/Caddyfile
+docker exec weng_caddy caddy reload --config /etc/caddy/Caddyfile
+```
+
+### Nginx (Static Site + Healthcheck + Cache)
+
+```nginx
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location = /healthz {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "ok\n";
+    }
+
+    location /_astro/ {
+        expires 1y;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    location / {
+        add_header Cache-Control "no-cache" always;
+        try_files $uri $uri/ $uri/index.html =404;
+    }
+}
+```
+
+Kiểm tra & tải lại Nginx trên host:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```

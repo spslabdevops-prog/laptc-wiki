@@ -1,0 +1,150 @@
+---
+title: Chuẩn bị môi trường Lab Linux tại nhà
+description: Hướng dẫn cài đặt một máy chủ Ubuntu thực hành miễn phí trên Windows (WSL2), macOS hoặc Linux để làm theo toàn bộ bài học trên wiki.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="15 phút"
+  prerequisites={["Máy tính cá nhân (Windows 10/11, macOS hoặc Linux)", "Ít nhất 10 GB dung lượng ổ cứng trống"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Học SysAdmin hay DevOps mà chỉ đọc slide giống như học bơi trên giấy. Bạn cần một môi trường **Linux thật** (ưu tiên **Ubuntu Server LTS**) để thoải mái gõ lệnh, chỉnh file cấu hình, khởi động dịch vụ, thậm chí làm hỏng rồi cài lại mà **không ảnh hưởng đến hệ điều hành chính** đang làm việc.
+
+Tin vui là bạn hoàn toàn có thể dựng Lab miễn phí ngay trên laptop cá nhân, chưa cần thuê Cloud VPS vội.
+
+## 2. Khái niệm cốt lõi
+
+Có 3 cách phổ biến để chạy Linux trên máy cá nhân. Bảng dưới đây giúp bạn chọn phương án phù hợp nhất:
+
+| Phương án | Phù hợp cho | Ưu điểm | Hạn chế |
+| :--- | :--- | :--- | :--- |
+| **WSL2 (Windows Subsystem for Linux)** | Máy Windows 10/11 | Nhẹ, tích hợp mượt với VS Code & Windows Terminal, khởi động trong 2 giây. | Một số tính năng kernel/network sâu hơi khác máy ảo thuần túy. |
+| **Multipass / VirtualBox / VM** | Windows, macOS, Linux | Giống một VPS thật gần như 100% (có IP riêng, `systemd`, SSH riêng). | Tốn RAM hơn một chút (thường cấp 1–2 GB RAM cho VM). |
+| **Docker Container** | Chạy nhanh 1 môi trường thử lệnh | Khởi tạo trong vài giây, dễ xóa sạch. | Không phù hợp để học `systemd`, quản lý disk hay firewall như một OS đầy đủ. |
+
+> **Khuyến nghị**: Dùng **WSL2 (Ubuntu 24.04 LTS)** nếu bạn dùng Windows, hoặc **Multipass / UTM / OrbStack** nếu bạn dùng macOS.
+
+### Kiến trúc môi trường Lab cục bộ
+
+```mermaid
+flowchart LR
+    HOST["Máy cá nhân (Windows / macOS)"] --> TERM["Terminal / SSH Client"]
+    TERM -->|"Kết nối vào shell"| LAB["Lab Ubuntu 24.04 LTS (WSL2 hoặc VM)"]
+    LAB --> FS["Filesystem & Lệnh CLI"]
+    LAB --> SVC["Dịch vụ (Nginx, SSH, Docker)"]
+```
+
+## 3. Thực hành từng bước
+
+Hãy chọn tab tương ứng với hệ điều hành bạn đang sử dụng:
+
+<Tabs>
+  <TabItem label="Windows (WSL2)">
+    Mở **PowerShell** hoặc **Windows Terminal** với quyền **Administrator**, sau đó chạy lệnh:
+
+    ```powershell
+    wsl --install -d Ubuntu-24.04
+    ```
+
+    Giải thích tham số:
+    - `--install`: Cài đặt thành phần WSL2 và Linux kernel mặc định của Microsoft.
+    - `-d Ubuntu-24.04`: Chỉ định bản phân phối Ubuntu 24.04 LTS.
+
+    Nếu hệ thống yêu cầu khởi động lại máy, hãy **Restart**, sau đó mở ứng dụng **Ubuntu 24.04** từ Start Menu để tạo `username` và `password` đầu tiên.
+  </TabItem>
+
+  <TabItem label="macOS (Multipass)">
+    Cách nhanh và giống VPS Linux thật nhất trên macOS (hỗ trợ cả chip Apple Silicon M1–M4 và Intel) là dùng **Canonical Multipass**.
+
+    Cài đặt qua Homebrew:
+
+    ```bash
+    brew install --cask multipass
+    ```
+
+    Khởi tạo một máy ảo Ubuntu 24.04 LTS với 2 CPU, 2 GB RAM, 15 GB ổ cứng:
+
+    ```bash
+    multipass launch 24.04 --name lab01 --cpus 2 --memory 2G --disk 15G
+    ```
+
+    Truy cập vào shell của máy ảo:
+
+    ```bash
+    multipass shell lab01
+    ```
+  </TabItem>
+
+  <TabItem label="Linux Desktop">
+    Nếu bạn đã dùng Ubuntu/Debian/Fedora trên máy cá nhân, bạn có thể thực hành trực tiếp trên terminal (cẩn thận không chỉnh nhầm file hệ thống quan trọng), hoặc dùng **Multipass** / **LXD** / **VirtualBox** để tách riêng một máy lab sạch:
+
+    ```bash
+    sudo snap install multipass
+    multipass launch 24.04 --name lab01 --cpus 2 --memory 2G --disk 15G
+    multipass shell lab01
+    ```
+  </TabItem>
+</Tabs>
+
+### Kiểm tra môi trường Lab đã hoạt động chuẩn
+
+Sau khi vào được dấu nhắc lệnh của Ubuntu (`username@hostname:~$`), hãy chạy 3 lệnh kiểm tra cơ bản sau:
+
+```bash
+lsb_release -a
+uname -r
+df -h /
+```
+
+Output mẫu tương tự như sau là đạt yêu cầu:
+
+```text
+Distributor ID: Ubuntu
+Description:    Ubuntu 24.04.1 LTS
+Release:        24.04
+Codename:       noble
+6.8.0-45-generic
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        15G  1.8G   13G  12% /
+```
+
+Tiếp theo, cập nhật danh sách gói phần mềm để sẵn sàng cho các bài học sau:
+
+```bash
+sudo apt update
+```
+
+<Aside type="tip" title="Mẹo đặt password sudo trên Ubuntu">
+Khi gõ mật khẩu cho lệnh <code>sudo</code> trong terminal Linux, màn hình sẽ **không hiện dấu sao (`*`) hay ký tự nào**. Đây là cơ chế bảo mật bình thường — cứ gõ đúng mật khẩu rồi nhấn `Enter`.
+</Aside>
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **WSL2 báo lỗi Virtualization chưa bật**: Cần vào BIOS/UEFI của máy tính để bật `Intel VT-x` hoặc `AMD-V` (SVM Mode).
+- **Nhầm lẫn giữa Terminal của máy thật và máy Lab**: Hãy nhìn phần prompt đầu dòng (ví dụ `ubuntu@lab01:~$` là đang ở trong máy Lab, còn `PS C:\Users\...>` hay `macbook%` là đang ở máy thật).
+- **Cài phần mềm trực tiếp lên ổ Windows (`/mnt/c/...`) trong WSL2**: Tốc độ I/O qua `/mnt/c` chậm hơn đáng kể và dễ lệch phân quyền Linux. Hãy luôn làm việc trong thư mục `$HOME` của Linux (`cd ~`).
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Một môi trường Ubuntu sạch, nhẹ và tách biệt là "phòng thí nghiệm" an toàn nhất cho hành trình học hạ tầng của bạn.
+
+<LabChecklist
+  id="start-here-lab-setup"
+  title="Checklist xác nhận môi trường Lab"
+  lang="vi"
+  items={[
+    "Cài đặt thành công Ubuntu 24.04 LTS (qua WSL2 hoặc Multipass/VM)",
+    "Mở được terminal và thấy dấu nhắc lệnh bên trong môi trường Ubuntu",
+    "Chạy thành công lsb_release -a và sudo apt update không báo lỗi mạng"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: [Nhập môn Linux: Cấu trúc thư mục (FHS) & Lệnh CLI cốt lõi](/linux/filesystem-and-cli/)

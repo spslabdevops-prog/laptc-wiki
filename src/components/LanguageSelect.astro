@@ -1,0 +1,110 @@
+---
+const { locale } = Astro.locals.starlightRoute;
+const isEn = locale === 'en';
+const isVi = !isEn;
+
+const pathname = Astro.url.pathname;
+const basePath =
+	pathname === '/en' || pathname === '/en/'
+		? '/'
+		: pathname.startsWith('/en/')
+			? pathname.slice(3)
+			: pathname || '/';
+
+const viHref = basePath;
+const enHref = basePath === '/' ? '/en/' : `/en${basePath}`;
+---
+
+<starlight-lang-select>
+	<div
+		class="laptc-lang-switch"
+		role="group"
+		aria-label={isEn ? 'Language selector' : 'Chọn ngôn ngữ'}
+	>
+		<a
+			href={viHref}
+			hreflang="vi"
+			lang="vi"
+			class:list={['laptc-lang-btn', { 'is-active': isVi }]}
+			aria-current={isVi ? 'page' : undefined}
+			aria-label="Chuyển sang tiếng Việt"
+		>
+			VI
+		</a>
+		<a
+			href={enHref}
+			hreflang="en"
+			lang="en"
+			class:list={['laptc-lang-btn', { 'is-active': isEn }]}
+			aria-current={isEn ? 'page' : undefined}
+			aria-label="Switch to English"
+		>
+			EN
+		</a>
+	</div>
+</starlight-lang-select>
+
+<style>
+	starlight-lang-select {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.laptc-lang-switch {
+		display: inline-flex;
+		align-items: center;
+		background: var(--laptc-surface);
+		border: 1px solid var(--laptc-border-strong);
+		border-radius: 7px;
+		padding: 2px;
+		gap: 2px;
+		flex-shrink: 0;
+	}
+
+	.laptc-lang-btn {
+		border: none;
+		background: transparent;
+		color: var(--sl-color-gray-3);
+		font: 600 0.75rem/1 var(--sl-font-mono);
+		text-decoration: none;
+		padding: 6px 10px;
+		min-height: 30px;
+		min-width: 34px;
+		border-radius: 5px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		transition: background-color 0.15s ease, color 0.15s ease;
+		user-select: none;
+		-webkit-user-select: none;
+	}
+
+	.laptc-lang-btn:hover {
+		color: var(--sl-color-white);
+		background: var(--laptc-surface-elevated);
+	}
+
+	.laptc-lang-btn.is-active {
+		background: var(--sl-color-accent);
+		color: #0b1120;
+		font-weight: 700;
+	}
+
+	.laptc-lang-btn.is-active:hover {
+		background: var(--sl-color-accent);
+		color: #0b1120;
+	}
+
+	:global(:root[data-theme='light']) .laptc-lang-btn.is-active,
+	:global(:root[data-theme='light']) .laptc-lang-btn.is-active:hover {
+		color: #ffffff;
+	}
+
+	@media (max-width: 640px) {
+		.laptc-lang-btn {
+			padding: 5px 8px;
+			font-size: 0.72rem;
+			min-width: 30px;
+		}
+	}
+</style>

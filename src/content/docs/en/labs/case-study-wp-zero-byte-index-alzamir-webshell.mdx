@@ -1,0 +1,98 @@
+---
+title: "Lab 10 (Case Study): WordPress White Screen (0-Byte index.php) from alzamir.php Webshell via Filester"
+description: Forensic trace of a WordPress HTTP 200 0-byte white screen caused by an unauthenticated alzamir.php webshell uploaded through the Filester plugin and exploited by an external IP to truncate index.php; quarantining artifacts, restoring WP 7.2 index.php via GNU tar, and containing 5-site cross-account exposure.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Advanced"
+  time="25 mins"
+  prerequisites={["LiteSpeed / cPanel SSL access log forensics", "WP-CLI recovery & File Manager plugin risk containment"]}
+  lang="en"
+/>
+
+<Aside type="note" title="Completed remediation scope">
+<strong>Stage 1</strong> is complete (quarantined the <code>alzamir.php</code> webshell and 0-byte traces, deactivated <code>filester</code>, restored clean WordPress <code>7.2</code> <code>index.php</code>, purged LiteSpeed cache -> site live at <code>HTTP/2 200</code>); <strong>Stage 2</strong> was handed over to verify admin session IP <code>&lt;SUSPECT_IP_1&gt;</code>, rotate credentials, and sweep 5 sibling sites under the same hosting user.
+</Aside>
+
+## 1. Symptom: `HTTP/2 200` with `content-length: 0`
+
+A WordPress site `<DOMAIN>` on CloudLinux / cPanel (LiteSpeed, PHP `7.4.33`, WordPress `7.2`, `kadence` theme) suddenly served a **completely blank white screen** over both HTTP and HTTPS. Unlike a PHP fatal error (`HTTP 500`), initial probes showed **`HTTP/2 200`** with zero entries in `error_log` or `wp-content/debug.log`, yet **`HTTPS body bytes: 0`**.
+
+## 2. Attack Chain from `Filester` to 0-Byte `index.php`
+
+```mermaid
+flowchart TD
+    ADM["/wp-admin/ session from SUSPECT_IP_1 opens Filester (njt-fs-filemanager)"] --> UPL["14:03:53: fs_connector uploads unauthenticated alzamir.php (4,865B) + leaves .tmp/ELFj5S8AG"]
+    UPL --> LEAK["14:03-14:08: Direct visits to /alzamir.php + TELEGRAM_IP preview bot"]
+    LEAK --> EXT["14:16:49: External ATTACKER_IP accesses /alzamir.php directly"]
+    EXT --> C2["14:17:16: Attempts /admin.php C2_URL payload call then deletes admin.php"]
+    EXT --> WIPE["14:17:35: POST /alzamir.php/2?edit=index.php -> overwrites index.php to 0 bytes"]
+    WIPE --> BLANK["PHP executes 0-byte index.php -> HTTP/2 200 with content-length: 0 (White Screen)"]
+```
+
+## 3. On-Disk Evidence & 5 Sibling Sites Affected
+
+Read-only SSH inspection (`stat`, `wp core verify-checksums`, `find /home/<APP_USER>`) uncovered the exact mechanism:
+
+1. **Direct cause of the blank page:** `/home/<APP_USER>/<DOMAIN>/index.php` had been overwritten to **`0 bytes`** (`mtime 2026-12-18 14:17:35 +0700`). PHP cleanly executed an empty file, returning `HTTP 200` with an empty response body.
+2. **Active unauthenticated webshell (`4,865 bytes`):** `/home/<APP_USER>/<DOMAIN>/alzamir.php` (`mtime 14:03:53`) contained a PHP file manager webshell (`// bafdgger 14.7` with `file_put_contents`, `move_uploaded_file`, `unlink`, and `realpath($_GET['path'])`) **lacking any authentication check**.
+3. **Zero-byte remnants & cross-site lateral exposure under `<APP_USER>`:**
+   - Inside `<DOMAIN>`: `wp-admin/user/alzamir.php`, `wp-includes/SimplePie/alzamir.php`, and `wp-includes/Requests/alzamir.php` existed as `0-byte` stubs.
+   - Sweeping `/home/<APP_USER>` uncovered `0-byte` `alzamir.php` / `alzamir.txt` traces across **5 sibling websites** (`17/12/2026 12:30–12:35`), proving the lateral-movement hazard of co-locating multiple sites under a single OS user.
+   - `wp_posts` was clean (`SUSP_POSTS=0`), `wp_users` contained 1 admin account, and the **`filester` (`v2.1.5`)** plugin was active alongside a `0777` `.tmb/` folder.
+
+![Discovery of 0-byte index.php, active alzamir.php webshell, and 5 sibling-site traces](/images/incidents/2026-12-18-wp-alzamir-webshell/01-white-screen-0byte-index-and-webshell.png)
+
+## 4. Second-by-Second SSL Access Log Reconstruction
+
+Correlating `/home/<APP_USER>/access-logs/<DOMAIN>.<PARENT_DOMAIN>-ssl_log` matched the filesystem timestamps to the exact second:
+
+- **`14:00:11 – 14:03:53`:** An authenticated `/wp-admin/` session from `<SUSPECT_IP_1>` opened **Filester** (`page=njt-fs-filemanager`), called `admin-ajax.php?action=fs_connector` to remove the old stub (`cmd=rm&targets[]=l1_YWx6YW1pci5waHA`), and **uploaded a fresh `4,865-byte` `alzamir.php` at `14:03:53`** — leaving behind the matching temp file `filester/.../.tmp/ELFj5S8AG`.
+- **`14:16:49 – 14:17:42`:** An external IP (`<ATTACKER_IP>`) hit `/alzamir.php` directly, probed `/admin.php?ac=p&api=<C2_URL>...` (`14:17:16`), opened the editor on `index.php` (`14:17:29`), and submitted **`POST /alzamir.php/2?path=...&edit=index.php` at `14:17:35`** — **matching `index.php`'s `14:17:35` `mtime` to the exact second**.
+
+![SSL log trace showing Filester uploading alzamir.php and external POST blanking index.php at 14:17:35](/images/incidents/2026-12-18-wp-alzamir-webshell/02-filester-to-alzamir-and-index-wipe-logs.png)
+
+## 5. Quarantine, Bypassing WP-CLI `128M` Memory Cap & Recovery
+
+Under approved **Stage 1**, all artifacts (`0B index.php`, `alzamir.php`, `.tmp/ELFj5S8AG`, 3 core `0B` stubs, `.tmb/`, `.htaccess.bk`) were moved into a `0700` quarantine directory outside webroot.
+
+**CLI recovery tip:** Because PHP CLI's `128M` memory limit caused `wp core download` to abort (`Allowed memory size of 134217728 bytes exhausted` inside `PharData`), we fetched the official `wordpress-7.2.tar.gz` archive (verified MD5 `96f59b0d149c7775f02ad38244529d8d`), extracted solely `wordpress/index.php` (`405 bytes`, mode `0644`) via GNU `tar`, deactivated `filester`, and purged LiteSpeed cache:
+
+```bash
+curl -fsSL -o /tmp/wp72.tar.gz https://wordpress.org/wordpress-7.2.tar.gz
+md5sum /tmp/wp72.tar.gz
+tar -xzf /tmp/wp72.tar.gz -C /tmp/wp72_stg wordpress/index.php
+cp -a /tmp/wp72_stg/wordpress/index.php /home/<APP_USER>/<DOMAIN>/index.php
+chmod 0644 /home/<APP_USER>/<DOMAIN>/index.php
+
+cd /home/<APP_USER>/<DOMAIN>
+wp plugin deactivate filester
+wp --skip-plugins --skip-themes core verify-checksums
+wp litespeed-purge all
+```
+
+Post-recovery verification:
+- `wp --skip-plugins --skip-themes core verify-checksums`: **`Success: WordPress installation verifies against checksums.`**
+- `https://<DOMAIN>/`: **`HTTP/2 200`** (`225,402` bytes HTML, `<title><SITE_TITLE></title>`).
+- `/alzamir.php`, `/wp-admin/user/alzamir.php`, and `filester/.../connector.minimal.php`: all returned **`HTTP 404`**.
+
+![Quarantining alzamir.php, restoring clean WP 7.2 index.php, deactivating Filester, and HTTP 200 verification](/images/incidents/2026-12-18-wp-alzamir-webshell/03-quarantine-restore-and-live-verify.png)
+
+## 6. Webshell Containment & Multi-Site Isolation Checklist
+
+<LabChecklist
+  id="lab-10-case-study-wp-alzamir-webshell-en"
+  title="Checklist for File Manager webshell containment & multi-site isolation"
+  lang="en"
+  items={[
+    "Immediately check index.php size (0 bytes) whenever a WordPress site returns HTTP 200 with content-length: 0 and no fatal log",
+    "Remove File Manager plugins (filester, wp-file-manager) from production; restrict file administration strictly to SSH/SFTP",
+    "Quarantine webshells plus plugin staging files (.tmp/) into a 0700 directory outside webroot, then verify core integrity via curl + GNU tar + wp core verify-checksums",
+    "Audit wp-admin session IP (SUSPECT_IP_1), rotate WP/cPanel/FTP passwords, and invalidate active sessions with wp user session destroy",
+    "Sweep all 5 sibling sites under the shared hosting account and isolate critical websites into dedicated Linux users"
+  ]}
+/>

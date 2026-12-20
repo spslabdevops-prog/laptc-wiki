@@ -1,0 +1,21 @@
+---
+title: 08. Bảo mật cơ bản (Security Hygiene)
+description: Checklist gia cố bảo mật (Hardening) cho máy chủ Linux mới, chống brute-force và bảo vệ biến môi trường.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Những bước vệ sinh bảo mật thiết yếu giúp bảo vệ VPS ngay từ 15 phút đầu tiên sau khi khởi tạo.
+
+<CardGrid>
+  <LinkCard
+    title="Checklist 15 phút bảo vệ VPS Linux mới"
+    description="Tạo user sudo, tắt root & password SSH, cấu hình ufw + Fail2ban, bật auto-patch và bảo vệ .env."
+    href="/security/server-hardening-basics/"
+  />
+  <LinkCard
+    title="SSH Key, SSH Config & Tường lửa ufw"
+    description="Nền tảng tạo khóa Ed25519 và lưu ý quan trọng khi chạy Docker cùng tường lửa ufw."
+    href="/networking/ssh-and-firewall/"
+  />
+</CardGrid>

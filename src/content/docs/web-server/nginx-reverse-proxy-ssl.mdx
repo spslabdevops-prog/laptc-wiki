@@ -1,0 +1,141 @@
+---
+title: "Nginx, Caddy, Reverse Proxy & HTTPS/TLS"
+description: Hiểu vai trò của Reverse Proxy, cách cấu hình Nginx/Caddy đưa ứng dụng nội bộ ra domain thật có HTTPS tự động và xử lý lỗi 502/504.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="25 phút"
+  prerequisites={["IP, Subnet (CIDR), Port & Cách DNS hoạt động", "SSH Key, SSH Config & Tường lửa ufw"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Khi viết xong một web app bằng Node.js, Python hay Go, ứng dụng thường chạy trên một cổng như `3000`, `8000` hoặc `8080`. Người dùng không thể truy cập kiểu `http://203.0.113.10:8080` vì:
+- Tên miền cần đi qua cổng mặc định **`80` (HTTP)** và **`443` (HTTPS)**, trình duyệt mới hiện ổ khóa bảo mật.
+- Nếu chạy 5 ứng dụng trên cùng 1 VPS, tất cả không thể cùng chiếm trực tiếp cổng `443`.
+
+Giải pháp chuẩn mực trong hạ tầng web chính là đặt một **Reverse Proxy** (như **Nginx** hoặc **Caddy**) ở mặt tiền cổng `80/443`.
+
+## 2. Khái niệm cốt lõi
+
+### Reverse Proxy làm những việc gì?
+
+1. **Định tuyến theo tên miền (*Virtual Host*)**: `wiki.laptc.cloud` chuyển vào cổng `8080`, còn `api.laptc.cloud` chuyển vào cổng `3000` — tất cả cùng đi qua cổng `443` của 1 VPS.
+2. **TLS Termination (Xử lý HTTPS)**: Reverse Proxy giữ chứng chỉ SSL/TLS, giải mã HTTPS từ trình duyệt rồi chuyển tiếp HTTP nhẹ nhàng tới ứng dụng nội bộ phía sau.
+3. **Nén & Cache tài nguyên tĩnh**: Bật `gzip`/`zstd`, đặt `Cache-Control` và thêm security headers (`HSTS`, `X-Frame-Options`, `X-Content-Type-Options`).
+4. **Ẩn cấu trúc nội bộ**: Ứng dụng backend chỉ cần mở trên `127.0.0.1` hoặc Docker network riêng, không phơi trực tiếp ra Internet.
+
+```mermaid
+flowchart LR
+    U["Trình duyệt người dùng"] -->|"HTTPS (Port 443)"| RP["Reverse Proxy (Caddy / Nginx)"]
+    RP -->|"wiki.laptc.cloud -> HTTP nội bộ"| WIKI["Container Wiki (127.0.0.1:8080)"]
+    RP -->|"api.laptc.cloud -> HTTP nội bộ"| API["Backend API (127.0.0.1:3000)"]
+```
+
+### Chọn Nginx hay Caddy?
+
+- **Nginx**: Tiêu chuẩn công nghiệp lâu đời, cực kỳ mạnh về tinh chỉnh chi tiết hiệu năng/cache; cần cài thêm **Certbot** để tự cấp và gia hạn SSL Let's Encrypt.
+- **Caddy**: Hiện đại, cú pháp `Caddyfile` ngắn gọn bằng 1/4 Nginx, và **tự động cấp + gia hạn chứng chỉ HTTPS Let's Encrypt mặc định** mà không cần cấu hình thêm công cụ ngoài.
+
+## 3. Thực hành từng bước
+
+Dưới đây là cấu hình mẫu chuẩn để đưa một ứng dụng đang chạy ở `127.0.0.1:8080` ra tên miền `wiki.example.com` có HTTPS:
+
+<Tabs>
+  <TabItem label="Caddy (Tự động HTTPS)">
+    Cài Caddy trên Ubuntu rồi thêm block sau vào `/etc/caddy/Caddyfile`:
+
+    ```caddyfile
+    wiki.example.com {
+        encode zstd gzip
+
+        reverse_proxy 127.0.0.1:8080 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+    ```
+
+    Kiểm tra cú pháp và tải lại không ngắt kết nối:
+
+    ```bash
+    sudo caddy validate --config /etc/caddy/Caddyfile
+    sudo systemctl reload caddy
+    ```
+  </TabItem>
+
+  <TabItem label="Nginx + Certbot">
+    Tạo file `/etc/nginx/sites-available/wiki.example.com`:
+
+    ```nginx
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name wiki.example.com;
+
+        location / {
+            proxy_pass http://127.0.0.1:8080;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+    ```
+
+    Kích hoạt site, kiểm tra cú pháp trước khi reload, rồi xin chứng chỉ SSL miễn phí bằng Certbot:
+
+    ```bash
+    sudo ln -s /etc/nginx/sites-available/wiki.example.com /etc/nginx/sites-enabled/
+    sudo nginx -t
+    sudo systemctl reload nginx
+    sudo certbot --nginx -d wiki.example.com
+    ```
+  </TabItem>
+</Tabs>
+
+### Kiểm chứng sau khi cấu hình
+
+```bash
+# Kiểm tra HTTP (80) tự chuyển hướng sang HTTPS (443) và trả 200 OK
+curl -ILs https://wiki.example.com | grep -E "^HTTP/|location:|server:"
+```
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Lỗi `502 Bad Gateway`**: Reverse Proxy (Nginx/Caddy) vẫn sống bình thường, nhưng **không kết nối được tới backend phía sau**.
+  - Kiểm tra app ở `127.0.0.1:8080` có đang chạy thật không (`ss -tulnp` hoặc `docker ps`).
+  - Nếu proxy và app chạy ở **2 container Docker khác nhau**, dùng `127.0.0.1` bên trong container proxy sẽ trỏ vào *chính container proxy* chứ không phải app! Phải đưa cả 2 vào chung một Docker network và trỏ `proxy_pass` / `reverse_proxy` tới **tên container** (ví dụ `wiki_app:80`).
+- **Lỗi `504 Gateway Timeout`**: Backend nhận được request nhưng xử lý quá lâu (quá 60 giây mặc định của Nginx) không kịp trả lời. Cần kiểm tra log chậm hoặc tối ưu query/tăng `proxy_read_timeout`.
+- **Quên chạy `nginx -t` trước khi `reload`**: Một dấu `;` bị thiếu có thể làm lỗi cấu hình nếu bạn restart dịch vụ mà không kiểm tra trước.
+- **Không cấp được SSL Let's Encrypt**: Kiểm tra bản ghi `A` của tên miền đã trỏ đúng về Public IP VPS chưa và cổng `80`/`443` trong `ufw` đã mở chưa.
+
+<Aside type="tip" title="Reload chứ đừng vội Restart">
+Khi chỉ thay đổi file cấu hình Nginx hoặc Caddy, hãy ưu tiên lệnh <code>reload</code> thay vì <code>restart</code> để các kết nối đang tải của người dùng không bị cắt ngang giữa chừng.
+</Aside>
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Reverse Proxy giúp bạn chạy nhiều ứng dụng an toàn phía sau một cửa ngõ `80/443` duy nhất, tập trung việc mã hóa HTTPS, nén dữ liệu và kiểm soát bảo mật tại một chỗ.
+
+<LabChecklist
+  id="web-server-nginx-reverse-proxy-ssl"
+  title="Checklist thực hành Reverse Proxy & SSL"
+  lang="vi"
+  items={[
+    "Hiểu rõ vai trò TLS Termination và Virtual Host của Reverse Proxy",
+    "Phân biệt được nguyên nhân lỗi 502 Bad Gateway và 504 Gateway Timeout",
+    "Nhớ quy trình kiểm tra cấu hình trước khi tải lại (nginx -t hoặc caddy validate)",
+    "Biết sự khác nhau giữa proxy vào 127.0.0.1 (trên host) và tên container (trong Docker network)"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 04: Docker cơ bản & Viết Multi-stage Dockerfile](/docker/docker-basics-and-dockerfile/)

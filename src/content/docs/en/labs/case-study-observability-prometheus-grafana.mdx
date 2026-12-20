@@ -1,0 +1,122 @@
+---
+title: "Lab 11 (Case Study): Lightweight Observability with Prometheus, Grafana, Alertmanager & Watchdog Exporter"
+description: Deploying a sub-700 MB RAM observability stack on a multi-container Linux VPS (Node Exporter, trimmed cAdvisor, 15-day Prometheus, Telegram Alertmanager, and a custom /metrics exporter in SRE Watchdog v3.2) with zero public ports exposed.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 mins"
+  prerequisites={["Docker Compose & internal bridge networks", "PromQL fundamentals & SSH local port forwarding"]}
+  lang="en"
+/>
+
+## 1. Context & Design Constraints on a Multi-Service VPS
+
+On a Linux VPS running 20+ containers (`laptc.cloud` + automation workers), HTTP uptime checks alone cannot forecast **slow RAM/Swap pressure**, **disk exhaustion within 24 hours**, or **silent container restart loops**.
+
+At the same time, an untuned monitoring stack can trigger the very **OOM-Kill** it is meant to prevent or widen the public attack surface. Our `laptc.cloud` observability deployment enforces four strict guardrails:
+
+- **Hard Memory Ceilings (`mem_limit`):** Every container carries an explicit memory cap (`node-exporter` `64m`, `cadvisor` `128m`, `alertmanager` `64m`, `grafana` `256m`, `prometheus` `512m` with `--storage.tsdb.retention.time=15d`).
+- **Cardinality-Trimmed cAdvisor:** Configured with `--housekeeping_interval=30s`, `--docker_only=true`, `--store_container_labels=false`, and `--disable_metrics=percpu,sched,tcp,udp,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl` to keep CPU and TSDB series lean across 20+ containers.
+- **Zero Public Attack Surface:** Prometheus (`127.0.0.1:9090`), Alertmanager (`127.0.0.1:9093`), and Grafana (`127.0.0.1:3000`) bind exclusively to loopback for SSH tunnel access; `node-exporter` and `cadvisor` expose no host ports and are scraped purely over `weng_network`.
+- **Native Custom Exporter in SRE Watchdog v3.2:** The Python watchdog exposes `GET /metrics` (Prometheus `0.0.4` text format), scraped internally via Docker bridge gateway `172.20.0.1:9099` behind both UFW and an in-process source-IP allowlist.
+
+## 2. Observability Architecture & Alerting Flow
+
+```mermaid
+flowchart LR
+    NE["obs_node_exporter (64m, host /proc /sys /rootfs ro)"] -->|"Scrape 30s (weng_network)"| PROM["obs_prometheus (512m, 15d retention, 127.0.0.1:9090)"]
+    CA["obs_cadvisor (128m, docker_only trimmed)"] -->|"Scrape 30s (weng_network)"| PROM
+    WD["SRE Watchdog v3.2 (172.20.0.1:9099/metrics)"] -->|"Scrape 30s (Bridge + UFW)"| PROM
+    PROM -->|"6 PromQL Alert Rules"| AM["obs_alertmanager (64m, 127.0.0.1:9093)"]
+    AM -->|"bot_token_file (UID 65534) -> Telegram"| TG["Telegram SRE Channel"]
+    PROM -->|"Provisioned Datasource"| GRAF["obs_grafana (256m, 127.0.0.1:3000)"]
+    OPS["SysAdmin Workstation"] -->|"ssh -L 3000:127.0.0.1:3000 root@VPS_IP"| GRAF
+```
+
+## 3. Custom Prometheus Exporter in Watchdog v3.2 (`GET /metrics`)
+
+Instead of adding a separate third-party sidecar, `watchdog_unified.py` v3.2 exports domain-specific SRE signals directly with Python's standard library:
+
+- `laptc_containers_healthy` & `laptc_container_up{container,domain}`: real-time availability of all 14 core ecosystem containers.
+- `laptc_watchdog_remediations_total`: cumulative self-healing restarts to spot chronically unstable services.
+- `laptc_circuit_breaker_active_total` & `laptc_circuit_breaker_active{block_key}`: immediate signal when a Portal maintenance circuit breaker engages.
+- `laptc_sqlite_wal_bytes{database}` & `laptc_sqlite_wal_bytes_total`: live WAL byte footprint across all 7 production SQLite databases to catch checkpoint stalls early.
+
+Watchdog v3.2 also adds three defense-in-depth layers: `ThreadingHTTPServer`, strict source-IP allowlisting (`127.0.0.0/8` & `172.16.0.0/12`), and constant-time `hmac.compare_digest` verification via `WATCHDOG_AUTH_TOKEN` on write endpoints (`/webhook`, `/test-alert`, `/trigger-wal-check`).
+
+## 4. Six Core PromQL Alert Rules (`alert_rules.yml`)
+
+Each alert maps directly to past real-world hosting incidents (OOM-Kill, disk exhaustion, container crash loops, missing Swap):
+
+```yaml
+groups:
+  - name: laptc_host_and_container_alerts
+    rules:
+      - alert: HostHighMemory
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 5m
+
+      - alert: HostDiskWillFillIn24h
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"}[6h], 24*3600) <= 0
+        for: 15m
+
+      - alert: HostHighInodeUsage
+        expr: (1 - (node_filesystem_files_free{mountpoint="/",fstype!="tmpfs"} / node_filesystem_files{mountpoint="/",fstype!="tmpfs"})) * 100 > 85
+        for: 10m
+
+      - alert: ContainerRestartLoop
+        expr: changes(container_start_time_seconds{name!=""}[15m]) > 3
+        for: 2m
+
+      - alert: HostSwapMissingOrHigh
+        expr: node_memory_SwapTotal_bytes == 0 or ((1 - (node_memory_SwapFree_bytes / clamp_min(node_memory_SwapTotal_bytes, 1))) * 100 > 80)
+        for: 10m
+
+      - alert: WatchdogCircuitBreakerActive
+        expr: laptc_circuit_breaker_active_total > 0
+        for: 1m
+```
+
+<Aside type="tip" title="Two production gotchas with Alertmanager → Telegram">
+1. Alertmanager does not expand shell environment variables inside <code>alertmanager.yml</code>: use <code>bot_token_file: /etc/alertmanager/secrets/telegram_bot_token</code> owned by UID <code>65534:65534</code> (<code>nobody</code>, mode <code>0600</code>) so tokens stay completely out of Git.<br/>
+2. Set <code>parse_mode: ""</code> (plain text) on the Telegram receiver so raw <code>&lt;</code> or <code>&gt;</code> characters inside alert annotations never cause Telegram Bot API <code>HTTP 400</code> delivery failures.
+</Aside>
+
+## 5. Secure Access via SSH Tunnel & Verification
+
+Grafana and Prometheus remain unreachable from the public Internet; engineers inspect dashboards over an encrypted SSH tunnel:
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 root@<VPS_IP>
+# Open locally: http://127.0.0.1:3000 (Grafana) or http://127.0.0.1:9090 (Prometheus)
+```
+
+End-to-end health checks on the VPS:
+
+```bash
+docker exec obs_prometheus promtool check rules /etc/prometheus/alert_rules.yml
+curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[^"]*"'
+curl -s http://127.0.0.1:9093/-/ready
+curl -s http://127.0.0.1:3000/api/health
+docker stats --no-stream obs_node_exporter obs_cadvisor obs_prometheus obs_alertmanager obs_grafana
+```
+
+## 6. Observability Stack Verification Checklist
+
+<LabChecklist
+  id="lab-11-case-study-observability-prometheus-grafana-en"
+  title="Checklist for Prometheus, Grafana, Alertmanager & Watchdog Exporter"
+  lang="en"
+  items={[
+    "Check free -h and swapon --show before deploying; enforce mem_limit and json-file log rotation (10m x 3) on all 5 containers",
+    "Verify ports 9090, 9093, and 3000 listen strictly on 127.0.0.1; node-exporter and cadvisor publish zero host ports",
+    "Confirm promtool check rules passes and all 4 scrape targets (prometheus, node-exporter, cadvisor, laptc-watchdog) report UP",
+    "Store the Telegram token in gitignored bot_token_file (UID 65534, chmod 600) and verify Alertmanager reports Ready cleanly",
+    "Confirm via docker stats that combined Observability RAM stays under 700 MiB and Grafana auto-provisions the SRE overview dashboard"
+  ]}
+/>

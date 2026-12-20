@@ -1,0 +1,107 @@
+---
+title: "Lab 04 (Case Study): Xử lý sự cố 503 PHP-FPM bị OOM-Killer & thiếu Swap"
+description: Điều tra thực chiến lỗi 503 Service Unavailable trên Apache + PHP-FPM 7.4 do OOM-Killer ngắt tiến trình trên VPS 5.8 GiB RAM không có Swap, cách tính lại pm.max_children và cấu hình systemd tự phục hồi.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="25 phút"
+  prerequisites={["Quản trị tiến trình Linux, systemd & journalctl", "Cấu hình Nginx/Apache & PHP-FPM"]}
+  lang="vi"
+/>
+
+## 1. Bối cảnh & Triệu chứng sự cố
+
+Trên một máy chủ Ubuntu 22.04 (4 vCPU, 5.8 GiB RAM, **0 B Swap**) chạy stack Apache + PHP-FPM 7.4 (`<DOMAIN>`), website đột ngột trả về **`HTTP 503 Service Unavailable`** dù web server Apache vẫn phản hồi ở cổng 80/443.
+
+Khi kiểm tra dịch vụ `php-fpm-74.service` và error log của Apache, ghi nhận tiến trình PHP-FPM đã dừng hẳn với trạng thái `failed (Result: oom-kill)` và Apache liên tục báo `AH02454` không kết nối được Unix socket `/tmp/php-cgi-74.sock`:
+
+![Apache báo lỗi 503 và systemd ghi nhận php-fpm-74 failed do OOM-kill](/images/incidents/2026-12-09/01-apache-php-503-error.png)
+
+## 2. Truy vết chuỗi nguyên nhân từ Syslog & FPM Log
+
+```mermaid
+flowchart TD
+    BOT["Bot traffic tăng đột biến (241 req/min)"] --> APACHE["Apache chuyển request vào /tmp/php-cgi-74.sock"]
+    APACHE --> FPM["PHP-FPM sinh worker tới pm.max_children = 150 (~7.5 GB RSS tiềm năng)"]
+    FPM --> OOM{"RAM vật lý chỉ 5.8 GiB · Swap = 0 B"}
+    OOM -->|"Kernel cạn bộ nhớ"| KILL["Linux OOM-Killer giết mariadbd (2 lần) & php-fpm (PID 150740)"]
+    KILL --> DOWN["php-fpm-74.service chuyển failed (Result: oom-kill)"]
+    DOWN --> HTTP503["Apache báo AH02454 -> HTTP 503 cho toàn bộ traffic"]
+```
+
+Khi đối chiếu `/var/log/syslog` và `/www/server/php/74/var/log/php-fpm.log` quanh mốc thời gian chạm trần worker, dữ liệu cho thấy:
+1. Pool PHP-FPM bị cấu hình quá ngưỡng phần cứng (`pm.max_children = 150`), ước tính mỗi worker PHP tiêu thụ ~40–50 MB RSS, kéo mức đỉnh vượt quá 5.8 GiB RAM vật lý.
+2. Hệ điều hành hoàn toàn **không có Swap** (`0 B`), nên ngay khi bot đẩy tần suất request lên 241 req/min, Linux OOM-Killer kích hoạt, lần lượt ngắt `mariadbd` (2 lần) và tiến trình chính `php-fpm`.
+3. Unit `systemd` không cấu hình tự động khởi động lại khi gặp OOM, khiến socket PHP-FPM ngừng phục vụ kéo dài cho tới khi quản trị viên can thiệp.
+
+![Syslog ghi nhận OOM-Killer ngắt mariadbd và php-fpm sau khi max_children chạm 150](/images/incidents/2026-12-09/02-oom-killer-syslog.png)
+
+## 3. Khắc phục & Công thức tính `pm.max_children` an toàn
+
+Nguyên tắc xử lý là **tạo vùng đệm bộ nhớ khẩn cấp**, **giới hạn worker phù hợp RAM khả dụng**, và **bật cơ chế tự phục hồi ở systemd**:
+
+### Bước 1: Tạo Swapfile 2 GiB trên NVMe/SSD
+
+```bash
+fallocate -l 2G /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+sysctl vm.swappiness=10
+```
+
+### Bước 2: Tinh chỉnh PHP-FPM pool & OPcache
+
+Giành ~2.0 GiB cho OS, Apache và MariaDB; phần RAM dành riêng cho PHP-FPM (~2.0 GiB) chia cho ~50 MB/worker cho ngưỡng an toàn là **`40` workers**:
+
+```ini
+pm = dynamic
+pm.max_children = 40
+pm.start_servers = 8
+pm.min_spare_servers = 4
+pm.max_spare_servers = 16
+pm.max_requests = 500
+```
+
+Đồng thời tắt `display_errors = Off` và cấp `opcache.memory_consumption = 512` (MB) để tăng hiệu suất bytecode và giảm số worker đồng thời.
+
+### Bước 3: Chống kẹt socket vĩnh viễn trên systemd
+
+Thêm override cho `php-fpm-74.service` (`systemctl edit php-fpm-74.service`):
+
+```ini
+[Service]
+Restart=on-failure
+RestartSec=3s
+OOMPolicy=stop
+```
+
+<Aside type="tip" title="Kiểm tra cú pháp trước khi reload PHP-FPM">
+Luôn chạy <code>/www/server/php/74/sbin/php-fpm -tt</code> để xác nhận cấu hình pool hợp lệ trước khi khởi động lại dịch vụ sản xuất.
+</Aside>
+
+## 4. Kiểm chứng sau khắc phục
+
+Sau khi bật Swap 2 GiB, nạp cấu hình `pm.max_children = 40` (`max_requests = 500`), xác nhận config bằng `php-fpm -tt` và kiểm tra trực tiếp bằng `curl -skI https://<DOMAIN>/`, hệ thống phục hồi hoàn toàn về **`HTTP/2 200`**:
+
+![Xác nhận Swap 2 GiB, cấu hình pm.max_children=40 và HTTP/2 200 sau xử lý](/images/incidents/2026-12-09/03-fix-and-verify.png)
+
+## 5. Checklist phòng ngừa tái diễn
+
+<LabChecklist
+  id="lab-04-case-study-php-fpm-oom"
+  title="Checklist kiểm soát RAM & PHP-FPM chống OOM-Kill"
+  lang="vi"
+  items={[
+    "Đảm bảo mọi VPS sản xuất đều có Swap (tối thiểu 2 GiB) hoặc zram và vm.swappiness hợp lý",
+    "Tính pm.max_children theo công thức (RAM khả dụng / RSS trung bình 1 worker) thay vì giữ mặc định quá cao",
+    "Bật pm.max_requests (ví dụ 500) để tái chế worker PHP rò rỉ bộ nhớ dài ngày",
+    "Cấu hình systemd Restart=on-failure cho php-fpm và theo dõi cảnh báo journalctl OOM"
+  ]}
+/>

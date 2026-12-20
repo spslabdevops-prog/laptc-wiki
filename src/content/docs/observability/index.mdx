@@ -1,0 +1,21 @@
+---
+title: 07. Giám sát & Xử lý sự cố (Observability)
+description: Kiểm tra sức khỏe Linux trong 60 giây, đọc log tập trung và khoanh vùng sự cố từng bước từ DNS tới Database.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Tư duy xử lý sự cố dựa trên log và metrics thực tế thay vì đoán mò hoặc khởi động lại server mất dấu vết.
+
+<CardGrid>
+  <LinkCard
+    title="Đọc Log, Giám sát & Tư duy Xử lý sự cố"
+    description="Bộ 6 lệnh kiểm tra nhanh trong 60 giây, truy tìm thư mục làm đầy đĩa, kiểm tra OOM Killer và Uptime Kuma."
+    href="/observability/logs-and-troubleshooting/"
+  />
+  <LinkCard
+    title="Tiến trình, Tài nguyên & Quản lý dịch vụ với systemd"
+    description="Đọc đúng RAM khả dụng với free -h, xử lý tiến trình treo và đọc log với journalctl."
+    href="/linux/processes-and-systemd/"
+  />
+</CardGrid>

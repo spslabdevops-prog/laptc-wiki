@@ -1,0 +1,90 @@
+---
+title: "Lab 07 (Case Study): Resolving PHP HTTP 500 PDO Access Denied & Site-Wide 404 Assets from BASE_URL Mismatch"
+description: Two-stage troubleshooting of a vanilla PHP 8.3 deployment on cPanel/LiteSpeed — fixing MySQL PDOException (1045) and restoring 17/17 static images, CSS, and JS broken by a leftover localhost BASE_URL.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 mins"
+  prerequisites={["cPanel/LiteSpeed hosting & PHP-CLI", "HTTP header verification with curl & MySQL privileges"]}
+  lang="en"
+/>
+
+## 1. Context & Two-Stage Deployment Outage
+
+After deploying a vanilla PHP (`PHP 8.3.37`) storefront to cPanel / LiteSpeed hosting (`<DOMAIN>`), the site hit two back-to-back issues:
+
+1. **Stage 1 (`HTTP/2 500` empty response):** `https://<DOMAIN>/` returned `500` with `content-length: 0`. Inspecting `~/logs/php.error.log` and reproducing via CLI (`php -d display_errors=1 -r 'include "index.php";'`) pinpointed `Uncaught PDOException: SQLSTATE[HY000] [1045] Access denied` at `app/db.php:10`:
+
+![HTTP 500 and PDOException Access denied stack trace in php.error.log](/images/incidents/2026-12-15-php-pdo-baseurl/01-http-500-pdo-access-denied.png)
+
+2. **cPanel UAPI & PDO host verification:** Running `uapi Mysql list_databases` and `get_privileges_on_database` confirmed `<DB_NAME>` and `<DB_USER>` held `ALL PRIVILEGES`, but the password in `app/config.php` did not match MySQL (failing on `<SERVER_IP>`, `localhost`, and `127.0.0.1`), while `DB_HOST` pointed to the public IP instead of `localhost` (and an earlier copy carried a trailing space in `DB_USER`):
+
+![cPanel MySQL privilege verification and PDO connection tests across hosts](/images/incidents/2026-12-15-php-pdo-baseurl/02-mysql-cpanel-and-pdo-test.png)
+
+## 2. Stage 2: `HTTP 200` Homepage with 100% Broken Images, CSS & JS (`404`)
+
+```mermaid
+flowchart LR
+    S1["1. app/config.php wrong DB_PASS & DB_HOST=SERVER_IP"] --> E1["PDOException 1045 -> empty HTTP 500"]
+    E1 --> F1["Resync DB credentials on cPanel -> Homepage returns HTTP 200"]
+    F1 --> E2["BASE_URL still set to /OLD_SUBPATH from localhost -> all CSS/JS/images return 404"]
+    E2 --> F2["Backup config.php, set BASE_URL to empty string & run php -l"]
+    F2 --> OK["17/17 static assets, product & category pages verified HTTP 200"]
+```
+
+Once the database connection was restored (`HTTP/2 200`), inspecting rendered HTML proved every stylesheet, script, and uploaded image URL carried the stale `/<OLD_SUBPATH>/...` prefix and returned `404`, even though every file existed intact on disk under `assets/` and `uploads/`:
+
+![Post-DB fix HTTP 200 HTML with all CSS, JS, and images failing 404 due to BASE_URL mismatch](/images/incidents/2026-12-15-php-pdo-baseurl/03-baseurl-mismatch-404-assets.png)
+
+## 3. Clean Remediation & `17/17` Asset Verification
+
+Line `10` of `app/config.php` still defined `BASE_URL` as `'/<OLD_SUBPATH>'` from local development instead of `''` for a root-domain deployment.
+
+Deterministic SSH fix:
+
+```bash
+# 1. Snapshot config before modifying
+cp -a ~/public_html/app/config.php ~/config.php.bak.baseurl_$(date +%Y%m%d_%H%M%S)
+
+# 2. Replace exact BASE_URL line safely and lint PHP syntax
+php -r '
+$p = "app/config.php";
+$raw = file_get_contents($p);
+$old = "define(\x27BASE_URL\x27, \x27/<OLD_SUBPATH>\x27);";
+$new = "define(\x27BASE_URL\x27, \x27\x27);";
+if (substr_count($raw, $old) !== 1) exit(1);
+file_put_contents($p, str_replace($old, $new, $raw));
+'
+diff -u ~/config.php.bak.baseurl_* app/config.php
+php -l app/config.php
+```
+
+Live HTTPS verification confirmed:
+- Homepage `https://<DOMAIN>/`: **`HTTP/2 200`**.
+- All **`17/17`** static assets (CSS, JS, brand logo, favicon, category and product images): **`HTTP 200`** with matching MIME types (`text/css`, `text/javascript`, `image/png`, `image/jpeg`, `image/svg+xml`).
+- Sample product (`/san-pham/<SAMPLE_PRODUCT_SLUG>`) and category (`/danh-muc/<SAMPLE_CATEGORY_SLUG>`) routes returned **`HTTP 200`**.
+
+![BASE_URL diff in app/config.php and 17/17 assets plus sample routes verified HTTP 200](/images/incidents/2026-12-15-php-pdo-baseurl/04-baseurl-fix-and-verify-200.png)
+
+<Aside type="tip" title="Secondary code defects surfaced during audit">
+HTML verification uncovered two additional developer follow-ups: (1) the category loop at <code>index.php:21</code> referenced <code>$c['slug']</code> instead of <code>$cat['slug']</code>, producing empty category URLs; (2) <code>google-shopping.php</code> emitted relative image paths rather than full <code>https://</code> URLs.
+</Aside>
+
+## 4. Vanilla PHP Localhost-to-cPanel Deployment Checklist
+
+<LabChecklist
+  id="lab-07-case-study-php-pdo-baseurl-en"
+  title="Vanilla PHP cPanel / LiteSpeed Deployment Checklist"
+  lang="en"
+  items={[
+    "Set DB_HOST to localhost (not the public IP), strip stray whitespace in DB_USER, and verify grants via uapi Mysql",
+    "Wrap new PDO(...) in try/catch to log server errors cleanly instead of serving blank HTTP 500 responses",
+    "Set BASE_URL to '' when deploying at the root domain and run php -l after every config change",
+    "Verify every extracted src/href asset URL from live HTML returns HTTP 200 with the expected Content-Type"
+  ]}
+/>

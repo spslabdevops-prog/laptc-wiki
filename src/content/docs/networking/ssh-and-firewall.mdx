@@ -1,0 +1,164 @@
+---
+title: "SSH Key, SSH Config & Tường lửa ufw"
+description: Kết nối máy chủ Linux an toàn không cần gõ mật khẩu với cặp khóa Ed25519, tối ưu ~/.ssh/config và thiết lập tường lửa ufw đúng thứ tự.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 phút"
+  prerequisites={["IP, Subnet (CIDR), Port & Cách DNS hoạt động"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Khi vừa thuê một VPS Linux, thao tác đầu tiên của SysAdmin là kết nối từ xa qua **SSH (Secure Shell)** trên cổng `22`. Nhưng nếu vẫn dùng mật khẩu thông thường để đăng nhập, VPS sẽ bị hàng nghìn bot trên Internet quét và thử dò mật khẩu (*brute-force*) mỗi ngày. Đồng thời, nếu quên cấu hình tường lửa, các dịch vụ thử nghiệm hoặc cổng database có thể vô tình bị mở ra toàn thế giới.
+
+## 2. Khái niệm cốt lõi
+
+### Cơ chế xác thực bằng SSH Key Pair
+
+Thay vì gửi mật khẩu qua mạng mỗi lần đăng nhập, bạn tạo ra một cặp khóa toán học trên máy cá nhân:
+- **Private Key** (ví dụ `~/.ssh/id_ed25519`): Giữ **tuyệt mật** trên máy cá nhân của bạn, **không bao giờ** gửi cho ai hoặc chép lên server.
+- **Public Key** (ví dụ `~/.ssh/id_ed25519.pub`): Chép vào file `~/.ssh/authorized_keys` trên server. Ai có thể xem Public Key cũng không suy ngược ra được Private Key.
+
+```mermaid
+sequenceDiagram
+    participant C as "Máy cá nhân (giữ Private Key)"
+    participant S as "VPS Linux (giữ Public Key)"
+
+    C->>S: "Tôi muốn đăng nhập user ubuntu bằng SSH Key"
+    S-->>C: "Gửi một thử thách ngẫu nhiên (Challenge)"
+    C->>C: "Ký thử thách bằng Private Key"
+    C-->>S: "Gửi chữ ký số về server"
+    S->>S: "Dùng Public Key kiểm tra chữ ký hợp lệ"
+    S-->>C: "Mở phiên shell thành công (không cần mật khẩu)"
+```
+
+### Tường lửa `ufw` (Uncomplicated Firewall)
+
+Trên Ubuntu/Debian, `ufw` là lớp giao diện đơn giản đứng trên `iptables`/`nftables` giúp bạn quản lý luật mạng theo nguyên tắc **chặn tất cả chiều vào (*deny incoming*), chỉ mở đúng những cổng cần thiết**.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Tạo cặp khóa SSH `ed25519` trên máy cá nhân
+
+Chạy lệnh sau trên **máy cá nhân** (macOS / Linux / WSL2):
+
+```bash
+ssh-keygen -t ed25519 -C "lap@personal-laptop"
+```
+
+Giải thích tham số:
+- `-t ed25519`: Chọn thuật toán mật mã hiện đại, ngắn gọn, nhanh và an toàn hơn RSA cũ.
+- `-C "..."`: Ghi chú (*comment*) gắn cuối khóa để dễ nhận diện khóa này của máy nào.
+
+Nhấn `Enter` để lưu vào đường dẫn mặc định (`~/.ssh/id_ed25519`), và khuyến nghị nhập một **passphrase** để bảo vệ Private Key ngay cả khi mất file.
+
+### Bước 2: Đưa Public Key lên server và rút gọn lệnh với `~/.ssh/config`
+
+```bash
+# Chép Public Key lên server (chỉ cần nhập mật khẩu lần cuối cùng này)
+ssh-copy-id -i ~/.ssh/id_ed25519.pub ubuntu@203.0.113.10
+```
+
+Thay vì mỗi lần kết nối phải gõ `ssh -i ~/.ssh/id_ed25519 ubuntu@203.0.113.10`, hãy tạo file `~/.ssh/config` trên máy cá nhân:
+
+```sshconfig
+Host my-lab-vps
+    HostName 203.0.113.10
+    User ubuntu
+    Port 22
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+```
+
+Đảm bảo quyền an toàn cho thư mục `~/.ssh` trên máy cá nhân:
+
+```bash
+chmod 700 ~/.ssh
+chmod 600 ~/.ssh/config ~/.ssh/id_ed25519
+```
+
+Từ giờ bạn chỉ cần gõ ngắn gọn:
+
+```bash
+ssh my-lab-vps
+```
+
+### Mẹo thực chiến: SSH Local Port Forwarding (`ssh -L`)
+
+Khi database hoặc trang quản trị trên VPS chỉ lắng nghe nội bộ ở `127.0.0.1:8080` (không mở ra ngoài Internet), bạn vẫn có thể truy cập an toàn từ trình duyệt máy cá nhân qua đường hầm SSH mã hóa:
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 my-lab-vps
+```
+
+Sau khi chạy lệnh trên, mở `http://localhost:8080` trên máy cá nhân — toàn bộ traffic sẽ chui qua SSH tunnel tới `127.0.0.1:8080` của VPS.
+
+### Bước 3: Thiết lập tường lửa `ufw` trên Ubuntu Server
+
+<Aside type="caution" title="Luôn mở cổng SSH TRƯỚC khi bật ufw">
+Nếu bạn chạy `sudo ufw enable` khi chưa có luật `allow OpenSSH` (hoặc port `22`), kết nối SSH hiện tại hoặc lần kết nối kế tiếp của bạn sẽ bị chặn ngay lập tức và bạn có thể bị khóa ngoài VPS!
+</Aside>
+
+Thực hiện đúng theo thứ tự sau trên server Ubuntu:
+
+```bash
+# 1. Đặt chính sách mặc định: chặn mọi kết nối đến, cho phép kết nối đi ra
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+
+# 2. Mở cổng SSH trước tiên (22/tcp)
+sudo ufw allow OpenSSH
+
+# 3. Mở cổng HTTP (80) và HTTPS (443) cho Web Server
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+
+# 4. Bật tường lửa và kiểm tra trạng thái
+sudo ufw enable
+sudo ufw status numbered
+```
+
+Output mẫu:
+
+```text
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] OpenSSH                    ALLOW IN    Anywhere
+[ 2] 80/tcp                     ALLOW IN    Anywhere
+[ 3] 443/tcp                    ALLOW IN    Anywhere
+```
+
+Nếu sau này muốn xóa một luật (ví dụ luật số `2`), dùng `sudo ufw delete 2`.
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Bị tự khóa ngoài VPS khi bật `ufw`**: Do quên `ufw allow OpenSSH` (hoặc mở sai port nếu đã đổi SSH sang port khác, ví dụ `2222`). Luôn dùng bảng điều khiển khẩn cấp (*Web Console / VNC*) của nhà cung cấp VPS để cứu nếu lỡ khóa nhầm.
+- **Lưu ý quan trọng khi chạy Docker cùng `ufw`**: Mặc định Docker tự chèn luật vào chuỗi `DOCKER-USER` / `FORWARD` trong `iptables`, có thể **bỏ qua `ufw`** nếu bạn publish port kiểu `-p 8080:80` (tức `0.0.0.0:8080`). Cách an toàn nhất trên VPS là luôn bind nội bộ `-p 127.0.0.1:8080:80` và chỉ mở cổng `80/443` qua Reverse Proxy!
+- **Copy nhầm Private Key lên server**: Không bao giờ copy file không có đuôi `.pub` lên server hay gửi qua chat. Chỉ copy nội dung file `.pub`.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+SSH Key + `~/.ssh/config` + `ufw` (kết hợp bind port nội bộ `127.0.0.1` cho container) là bộ ba bảo vệ cơ bản giúp mọi kết nối điều khiển máy chủ vừa tiện lợi vừa an toàn.
+
+<LabChecklist
+  id="networking-ssh-and-firewall"
+  title="Checklist thực hành SSH & Firewall"
+  lang="vi"
+  items={[
+    "Tạo được cặp khóa ed25519 trên máy cá nhân và đặt quyền 600 cho private key",
+    "Biết cách cấu hình alias rút gọn trong ~/.ssh/config",
+    "Hiểu thứ tự bắt buộc: allow OpenSSH trước khi chạy ufw enable",
+    "Hiểu lý do phải bind port Docker nội bộ (127.0.0.1:8080:80) khi dùng kèm ufw"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 03: Nginx, Caddy, Reverse Proxy & HTTPS/TLS](/web-server/nginx-reverse-proxy-ssl/)

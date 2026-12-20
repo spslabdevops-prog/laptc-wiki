@@ -1,0 +1,107 @@
+---
+title: "Lab 08 (Case Study): Quá tải VPS & OOM-Kill dây chuyền do Bot Scan IP trần lọt Default VirtualHost Apache"
+description: Truy vết chuỗi sự cố làm sập 6/7 website trên VPS Ubuntu 24.04 + aaPanel (Apache + PHP-FPM 7.4 + MariaDB) do hở Default VirtualHost :443 và redirect IP trần :80, cách khóa catch-all 403 và chặn scanner bằng UFW.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 phút"
+  prerequisites={["Quản trị Apache VirtualHost, SNI & .htaccess", "Đọc kern.log, PHP-FPM slow log & MySQL slow query"]}
+  lang="vi"
+/>
+
+## 1. Bối cảnh & Chuỗi OOM-Kill dây chuyền trên VPS 7 website
+
+Một VPS Ubuntu 24.04 (`4` vCPU, `5.8 GiB` RAM, **`0 B` Swap**) chạy aaPanel (`Apache 2.4.62` + `PHP-FPM 7.4` & `8.3` + `MariaDB`) lưu trữ `7` website liên tục rơi vào trạng thái quá tải (`load average: 0.77, 13.14, 27.79`) và dính **`12` lần OOM-Kill** trong nửa đầu tháng 12.
+
+Phân tích đồng thời `kern.log`, `php-fpm/74/slow.log` và `mysql-slow.log` (`141 MB`) chỉ ra ba triệu chứng ghép nối chặt với nhau:
+- **OOM-Killer ngắt tiến trình liên hoàn:** Kernel lần lượt kill `mariadbd` (`PID 708411`, `720933`) và `php-fpm` (`PID 708348`, `708349`, `720569`).
+- **PHP-FPM 7.4 treo vượt trần 100s:** `105/108` slow trace gần nhất thuộc về `<DOMAIN_1>`, đa phần kẹt tại `mysqli_query()` bên trong plugin `redirect-redirection` (`irrp-db-manager.php:728`).
+- **MariaDB khóa bảng trên 108 nghìn dòng:** `389/406` truy vấn chậm gần nhất nằm ở `<DB_1>`, điển hình là lệnh `UPDATE wp_irrp_redirection_logs ... WHERE request_url = 'https://<SERVER_IP>/production/.env/'` quét `108,135` dòng mất **`21.89s`** (`Lock_time: 4.95s`).
+
+![OOM Killer trong kern.log, slow trace PHP-FPM 7.4 và truy vấn khóa bảng wp_irrp_redirection_logs](/images/incidents/2026-12-17-apache-vhost-oom/01-oom-and-slow-logs.png)
+
+## 2. Tại sao bot quét IP trần lại đánh sập 6/7 website?
+
+```mermaid
+flowchart TD
+    BOT["Bot quét .env/_profiler qua IP trần SERVER_IP (1295 hits)"] --> VH{"Apache 0.default.conf thiếu :443 & htdocs/.htaccess redirect 302 cổng :80"}
+    VH -->|"Mọi traffic IP trần & Host lạ"| D1["Chảy thẳng vào WordPress DOMAIN_1 (đứng đầu bảng chữ cái)"]
+    D1 --> DB["Plugin redirect-redirection ghi UPDATE bảng 108k dòng (21.89s, khóa bảng MariaDB)"]
+    DB --> POOL["Cạn 50/50 worker pool PHP-FPM 7.4 dùng chung (RAM 5.8 GiB · 0 B Swap)"]
+    POOL --> IMPACT["6/7 site chạy PHP 7.4 dính 503/504 & OOM-Kill mariadbd/php-fpm (riêng DOMAIN_7 chạy PHP 8.3 an toàn 0 lỗi)"]
+```
+
+Quét toàn bộ access/error log và lệnh `httpd -S` khoanh vùng chính xác:
+1. **Phạm vi ảnh hưởng theo pool:** Cả `6` website dùng chung `PHP-FPM 7.4` (`<DOMAIN_1>`..`<DOMAIN_6>`) đều dính `503`/`504` và `AH01075` timeout; riêng `<DOMAIN_7>` chạy pool `PHP-FPM 8.3` tách biệt ghi nhận **`0` lỗi `5xx`**.
+2. **Hai cửa ngõ lọt IP trần vào `<DOMAIN_1>`:**
+   - **Cổng `443`:** `0.default.conf` mặc định của aaPanel chỉ có `<VirtualHost *:80>`, khiến `SSL.<DOMAIN_1>` (đứng đầu thứ tự bảng chữ cái) trở thành `default server *:443`.
+   - **Cổng `80`:** `/www/server/apache/htdocs/.htaccess` có sẵn rule `RewriteRule (.*) http://<DOMAIN_1>/$1 [L]` đẩy mọi truy cập IP trần sang `<DOMAIN_1>`.
+
+![Phạm vi 5xx trên 6/7 site, traffic scanner qua IP trần và cấu hình default VirtualHost ban đầu](/images/incidents/2026-12-17-apache-vhost-oom/02-scope-and-default-vhost-cause.png)
+
+## 3. Xử lý Giai đoạn 1: Khóa Catch-All `403` cho `:80/:443` & Chặn Scanner
+
+Theo yêu cầu ưu tiên cắt nguồn tải độc hại trước (Giai đoạn 1), toàn bộ traffic IP trần và Host không hợp lệ được chặn ngay tại lớp Apache trước khi chạm vào PHP-FPM:
+
+1. **Tạo chứng chỉ tự ký chuyên dụng cho catch-all `:443` (`CN=default.invalid`)** và thêm `<VirtualHost *:443>` vào `/www/server/panel/vhost/apache/0.default.conf` với `Require all denied`:
+
+```bash
+cp -a /www/server/panel/vhost/apache/0.default.conf /root/0.default.conf.bak_$(date +%Y%m%d_%H%M%S)
+openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+  -keyout /etc/ssl/private/default-reject.key \
+  -out /etc/ssl/certs/default-reject.crt \
+  -subj "/CN=default.invalid"
+```
+
+```apache
+<VirtualHost *:443>
+    ServerAdmin <ADMIN_EMAIL>
+    DocumentRoot "/www/server/apache/htdocs"
+    ServerName default.invalid
+    SSLEngine On
+    SSLCertificateFile /etc/ssl/certs/default-reject.crt
+    SSLCertificateKeyFile /etc/ssl/private/default-reject.key
+    ErrorLog "/www/wwwlogs/default_443_error_log"
+    CustomLog "/www/wwwlogs/default_443_access_log" combined
+    <Location />
+        Require all denied
+    </Location>
+</VirtualHost>
+```
+
+2. **Đổi `.htaccess` cổng `80`** từ redirect `302` thành trả **`403`** (`RewriteRule ^ - [F,L]`), kiểm tra `apachectl -t` (`Syntax OK`), chạy `apachectl graceful`, và chèn rule chặn IP scanner lên đầu UFW (`ufw insert 1 deny from <ATTACKER_SCAN_IP_1> to any`).
+
+![Thao tác chặn IP trên UFW và cấu hình Apache 0.default.conf cổng 80/443 trả 403](/images/incidents/2026-12-17-apache-vhost-oom/03-remediation-issue1.png)
+
+## 4. Nghiệm thu đa tầng: IP trần `403` & `7/7` Domain hoạt động bình thường
+
+Kiểm chứng trực tiếp sau reload:
+- Truy cập IP trần & Host lạ trên cả HTTP lẫn HTTPS đều trả **`403`** ngay tại Apache (log vào `default_443_access_log`, không gọi PHP-FPM).
+- Kiểm tra SNI bằng `openssl s_client`: không gửi SNI trả `CN=default.invalid`; gửi `-servername <DOMAIN_1>` trả đúng chứng chỉ thật.
+- Cả **`7/7` website** phản hồi **`HTTP 200` / `307`** ổn định và `load average` hạ nhanh xuống `0.78, 3.28, 17.01`:
+
+![Kết quả kiểm chứng bare IP 403 và toàn bộ 7 domain trả HTTP 200/307 bình thường](/images/incidents/2026-12-17-apache-vhost-oom/04-verification-results.png)
+
+<Aside type="note" title="Đề xuất tối ưu Giai đoạn 2 (đã gửi khách hàng)">
+Sau khi cắt hoàn toàn nguồn scan IP trần, các bước triệt để tiếp theo gồm: tắt ghi log 404 trong plugin <code>redirect-redirection</code> và dọn bảng <code>wp_irrp_redirection_logs</code>, tắt <code>WP_CRON</code> nội bộ (~36k loopback/tháng), tạo Swap <code>2 GiB</code>, hạ <code>pm.max_children</code> và tách riêng pool PHP-FPM cho các site tải lớn.
+</Aside>
+
+## 5. Checklist bảo vệ VPS nhiều website trên Apache / aaPanel
+
+<LabChecklist
+  id="lab-08-case-study-apache-default-vhost-oom"
+  title="Checklist khóa Default VirtualHost & chống OOM trên VPS nhiều site"
+  lang="vi"
+  items={[
+    "Kiểm tra httpd -S để chắc chắn cả *:80 và *:443 đều có default server catch-all trả 403 (CN=default.invalid)",
+    "Loại bỏ mọi rule .htaccess chuyển hướng IP trần sang một website thật",
+    "Chèn rule UFW deny lên vị trí đầu (ufw insert 1) trước các rule ALLOW IN Anywhere",
+    "Tắt tính năng ghi log 404 vào MySQL trên các plugin redirect khi site có lượng bot/404 cao",
+    "Cô lập pool PHP-FPM cho website tải lớn và trang bị tối thiểu 2 GiB Swap trên VPS 6 GiB RAM"
+  ]}
+/>

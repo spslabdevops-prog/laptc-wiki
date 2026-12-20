@@ -1,0 +1,80 @@
+---
+title: LapTC Wiki
+description: Practical Linux System Administration, Networking, Docker, and IT Infrastructure fundamentals for beginners.
+template: splash
+head:
+  - tag: title
+    content: LapTC Wiki — Systems Documentation
+hero:
+  title: Master Infrastructure from Zero
+  tagline: Beginner-friendly System Administration, Networking, Docker, and Reverse Proxy guides — combining core concepts, visual diagrams, and local hands-on labs.
+  actions:
+    - text: Start the Roadmap
+      link: /en/start-here/roadmap/
+      icon: right-arrow
+      variant: primary
+    - text: Linux Core CLI
+      link: /en/linux/filesystem-and-cli/
+      icon: open-book
+      variant: secondary
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Four Core Pillars
+
+Instead of memorizing commands blindly, every guide on **LapTC Wiki** focuses on *why systems work the way they do*, visualizes traffic and data flows with diagrams, and walks you through reproducible terminal labs.
+
+<CardGrid>
+  <Card title="01. Linux & OS Fundamentals" icon="linux">
+    Understand the Filesystem Hierarchy Standard (FHS), permissions, processes, systemd services, and everyday log inspection.
+  </Card>
+  <Card title="02. Practical Networking" icon="random">
+    Demystify IP addressing, subnets, DNS, HTTP/HTTPS, SSH, and firewalls using real diagnostic tools like <code>dig</code>, <code>curl</code>, and <code>ss</code>.
+  </Card>
+  <Card title="03. Web Servers & Containers" icon="seti:docker">
+    Serve applications cleanly with Nginx, Caddy, reverse proxies, automated TLS, Docker, and Docker Compose.
+  </Card>
+  <Card title="04. CI/CD, Monitoring & Security" icon="rocket">
+    Automate builds and deployments with GitHub Actions, implement 3-2-1 backups, monitor health, and harden fresh servers.
+  </Card>
+</CardGrid>
+
+## Learning Roadmap Overview
+
+```mermaid
+flowchart LR
+    A["00. Start Here & Lab"] --> B["01. Linux Basics"]
+    B --> C["02. Networking"]
+    C --> D["03. Web Server & SSL"]
+    D --> E["04. Docker & Compose"]
+    E --> F["05. Git & CI/CD"]
+    F --> G["06. Cloud, Backup & IaC"]
+    G --> H["07. Monitoring & Debug"]
+    H --> I["08. Security Hygiene"]
+```
+
+## Quick Start
+
+<CardGrid>
+  <LinkCard
+    title="Systems Administration Roadmap for Beginners"
+    description="Clarify IT Infrastructure and Linux SysAdmin foundations and learn in the right sequence without tool overload."
+    href="/en/start-here/roadmap/"
+  />
+  <LinkCard
+    title="Linux Filesystem (FHS) & Core CLI"
+    description="Understand the single root (/) directory tree and essential commands for navigation, log reading, and searching."
+    href="/en/linux/filesystem-and-cli/"
+  />
+  <LinkCard
+    title="Cheatsheet: Linux CLI, Systemd & Networking"
+    description="Copy-ready commands for permissions, journalctl, free/df, dig, curl, ss, and ufw."
+    href="/en/cheatsheets/linux-and-networking/"
+  />
+  <LinkCard
+    title="Tiếng Việt (Bản đầy đủ)"
+    description="Xem toàn bộ 9 module tiếng Việt cùng bài Lab và Case Study kiến trúc wiki.laptc.cloud."
+    href="/"
+  />
+</CardGrid>

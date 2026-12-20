@@ -1,0 +1,77 @@
+---
+title: "Lab 03 (Case Study): Deploying Next.js 16 Standalone + PostgreSQL 16 + Drizzle Behind Caddy 2"
+description: Production deployment walkthrough of templates.laptc.cloud — non-root Next.js 16 standalone container, isolated PostgreSQL 16 network, idempotent Drizzle migrations, and multi-layer security behind Caddy 2.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 mins"
+  prerequisites={["Docker Compose, Volumes & Container Networking", "Nginx, Caddy, Reverse Proxy & HTTPS/TLS"]}
+  lang="en"
+/>
+
+## 1. Context & Production Requirements
+
+Unlike static sites such as `wiki.laptc.cloud`, **`https://templates.laptc.cloud`** is a full-stack dynamic web platform consisting of:
+- **Next.js 16 App Router (`output: "standalone"`)**: Serves SSR pages, `/api/templates`, `/api/leads`, the `/admin` console, and the `src/proxy.ts` route guard.
+- **PostgreSQL 16 (`postgres:16.4-bookworm`) + Drizzle ORM**: Stores industries, `SiteConfig` JSONB definitions, and captured customer leads.
+- **Dual-Mode Repository**: Uses PostgreSQL when `DATABASE_URL` is set and seamlessly falls back to `MemoryFallbackRepository` for zero-DB local testing.
+
+The deployment goals on the production VPS (`<VPS_IP>`) are **complete database isolation**, **non-root container execution**, **idempotent migrations**, and **automated 24/7 observability + backups**.
+
+## 2. Network & Container Isolation Topology
+
+```mermaid
+flowchart LR
+    USER["Visitor / Browser (HTTPS)"] -->|"DNS A: templates.laptc.cloud"| CADDY["weng_caddy (Caddy 2 · Port 80/443)"]
+    CADDY -->|"WAF + 403 sensitive + weng_network"| APP["templates_app (Next.js 16 Standalone · 127.0.0.1:3005)"]
+    APP -->|"templates_internal:5432"| DB["templates_db (PostgreSQL 16.4)"]
+    DB --- VOL["Volume: templates_pgdata"]
+    DB -->|"Daily 02:00 pg_dump .sql.gz"| BK["/opt/backups/templates (7-day retention)"]
+    KUMA["Uptime Kuma + Watchdog v3.1"] -->|"GET /api/health & /.env canary"| CADDY
+```
+
+## 3. Multi-Stage Standalone `Dockerfile`
+
+`next.config.ts` enables `output: "standalone"` when `NEXT_OUTPUT_STANDALONE=true`, keeping the final runtime image lean by copying only `.next/standalone`, `.next/static`, and `public/`:
+- **Build-time public vars**: `NEXT_PUBLIC_SITE_URL` and `NEXT_PUBLIC_PORTAL_ZALO` are passed as `docker build` args so Next.js embeds them into the client bundle.
+- **Container hardening**: `templates_app` runs as non-root `nextjs:nodejs` (uid/gid `1001`) with `cap_drop: [ALL]`, `no-new-privileges: true`, and binds only to `127.0.0.1:3005:3000`.
+
+## 4. PostgreSQL 16 Isolation & Idempotent Migrations
+
+- **Dual Docker networks**:
+  - `weng_network` (external): Lets `weng_caddy` proxy traffic to `templates_app:3000`.
+  - `templates_internal` (internal bridge): Isolates `templates_db` so port `5432` is never exposed on the host.
+- **Idempotent migrations (`deploy/migrate.sh`)**: Tracks applied SQL files in `_schema_migrations (filename PK, applied_at)` so re-runs never fail or overwrite data.
+- **Safe seeding (`ensureSeeded`)**: Seeds 3 industries and 6 MVP templates on first boot and inserts only newly registered slugs on subsequent deploys without overwriting `/admin` edits.
+
+## 5. Defense-in-Depth & Production Smoke Gate
+
+1. **Caddy Edge WAF (`/opt/weng/Caddyfile`)**: Auto-HTTPS TLS 1.3, `request_body { max_size 2MB }`, scanner User-Agent blocking, and HTTP `403` on `*.env*`, `*.sql`, `Dockerfile`, and `/.*`.
+2. **CSP & Security Headers (`next.config.ts`)**: Strict `default-src 'self'`, `script-src 'self' 'unsafe-inline'`, `object-src 'none'`, `frame-ancestors 'self'`, and `nosniff`.
+3. **Proxy & Admin Auth (`src/proxy.ts`)**: Protects `/admin` and `/api/admin/**` with stateless `HMAC-SHA256` `HttpOnly` cookies, fail-closed `503` if secrets are unset, and per-IP rate limiting (`10 req/60s`).
+
+<Aside type="tip" title="Post-Deploy Smoke Gate Commands">
+Verify the live endpoints:<br/>
+<code>curl -fsS https://templates.laptc.cloud/api/health</code> (expect <code>"mode":"postgres"</code>)<br/>
+<code>curl -s -o /dev/null -w "%&#123;http_code&#125;\n" https://templates.laptc.cloud/.env</code> (expect <code>403</code>)
+</Aside>
+
+## 6. Deployment & Verification Checklist
+
+<LabChecklist
+  id="lab-03-case-study-templates-en"
+  title="Deployment & Verification Checklist for templates.laptc.cloud"
+  lang="en"
+  items={[
+    "Verify /api/health returns mode: postgres, databaseConfigured: true, and adminConfigured: true",
+    "Confirm templates_db exposes no host port 5432 and communicates only over templates_internal",
+    "Verify /.env canary returns HTTP 403 and unauthenticated /admin redirects 307 to /admin/login",
+    "Confirm Templates Platform monitor is green in Uptime Kuma (status.laptc.cloud) and Watchdog reports 14/14 healthy",
+    "Verify compressed pg_dump .sql.gz archive is created cleanly under /opt/backups/templates/"
+  ]}
+/>

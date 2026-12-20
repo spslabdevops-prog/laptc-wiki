@@ -1,0 +1,31 @@
+---
+title: 04. Container & Docker
+description: Đóng gói ứng dụng chuẩn hóa với Dockerfile Multi-stage, Volumes, Networking và Docker Compose.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Từ hiểu sự khác nhau giữa VM và Container đến tự tay viết `Dockerfile` gọn nhẹ và điều phối trọn bộ stack với `docker-compose.yml`.
+
+<CardGrid>
+  <LinkCard
+    title="Docker cơ bản & Viết Multi-stage Dockerfile"
+    description="Vòng đời container, tối ưu layer cache, .dockerignore và giảm kích thước image với Multi-stage build."
+    href="/docker/docker-basics-and-dockerfile/"
+  />
+  <LinkCard
+    title="Docker Compose, Volumes & Container Networking"
+    description="Giữ dữ liệu bền vững cho DB, kết nối bằng tên service, healthcheck và log rotation."
+    href="/docker/docker-compose-and-networking/"
+  />
+  <LinkCard
+    title="Lab 01: Chạy Website tĩnh bằng Nginx + Docker"
+    description="Bài thực hành 15 phút tự viết Dockerfile, nginx.conf và kiểm tra /healthz tại máy cá nhân."
+    href="/labs/deploy-static-site-docker/"
+  />
+  <LinkCard
+    title="Cheatsheet: Docker, Compose, Nginx & Caddy"
+    description="Tổng hợp lệnh Docker/Compose dùng hàng ngày và dọn dẹp tài nguyên."
+    href="/cheatsheets/docker-and-nginx/"
+  />
+</CardGrid>

@@ -1,0 +1,65 @@
+---
+title: Tiêu đề bài học ngắn gọn, rõ ràng
+description: Mô tả 1–2 câu tóm tắt bài học này giúp người đọc làm được gì.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="15 phút"
+  prerequisites={["Tên bài học trước (nếu có)"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Nêu một tình huống thực tế ngắn gọn khiến người mới phải dùng tới kiến thức trong bài này.
+
+## 2. Khái niệm cốt lõi
+
+Giải thích bản chất dễ hiểu, giữ nguyên thuật ngữ tiếng Anh quan trọng kèm chú thích ngắn.
+
+```mermaid
+flowchart LR
+    A["Bước 1 (Input)"] --> B["Bước 2 (Xử lý)"]
+    B --> C["Bước 3 (Kết quả)"]
+```
+
+## 3. Thực hành từng bước
+
+```bash
+# Lệnh thực hành cụ thể
+echo "Hello LapTC Wiki"
+```
+
+Giải thích tham số:
+- Tham số 1: ...
+- Tham số 2: ...
+
+Output mẫu:
+
+```text
+Hello LapTC Wiki
+```
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Lỗi A**: Nguyên nhân và cách khắc phục nhanh.
+- **Lỗi B**: Lưu ý tránh lặp lại.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Tóm tắt 2–3 ý chính người đọc vừa nắm được.
+
+<LabChecklist
+  id="module-ten-bai-viet"
+  title="Checklist tự kiểm tra"
+  lang="vi"
+  items={[
+    "Mục tiêu thực hành 1",
+    "Mục tiêu thực hành 2"
+  ]}
+/>

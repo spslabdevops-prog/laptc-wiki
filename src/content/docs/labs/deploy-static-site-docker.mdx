@@ -1,0 +1,137 @@
+---
+title: "Lab 01: Đóng gói & chạy Website tĩnh bằng Nginx + Docker"
+description: Bài thực hành 15 phút tự tay viết trang HTML, cấu hình Nginx có /healthz, đóng gói bằng Dockerfile + Docker Compose và kiểm chứng trên máy cá nhân.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="15 phút"
+  prerequisites={["Đã cài Docker hoặc chạy trên Lab Ubuntu có Docker"]}
+  lang="vi"
+/>
+
+## Mục tiêu bài Lab
+
+Sau bài Lab này, bạn sẽ tự chạy được một website tĩnh trong Docker container chạy Nginx Alpine:
+- Phục vụ trang web tại `http://127.0.0.1:8095`
+- Có endpoint `/healthz` trả về `200 OK`
+- Biết cách xem access log và dọn dẹp sạch tài nguyên sau khi thử nghiệm.
+
+## Kiến trúc thực hành
+
+```mermaid
+flowchart LR
+    CURL["Trình duyệt / curl (localhost:8095)"] -->|"Port 8095 -> 80"| CTR["Container lab01_nginx (nginx:1.27-alpine)"]
+    CTR --> HTML["/usr/share/nginx/html/index.html"]
+    CTR --> HZ["Endpoint /healthz -> 200 ok"]
+```
+
+## Bước 1: Tạo thư mục dự án và trang HTML mẫu
+
+```bash
+mkdir -p ~/lab-docker-nginx/site
+cd ~/lab-docker-nginx
+
+cat << 'EOF' > site/index.html
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lab 01 - Nginx Docker</title>
+  </head>
+  <body>
+    <h1>Xin chào từ Nginx bên trong Docker!</h1>
+    <p>Đây là bài thực hành đầu tiên trên LapTC Wiki.</p>
+  </body>
+</html>
+EOF
+```
+
+## Bước 2: Viết cấu hình `nginx.conf` và `Dockerfile`
+
+```bash
+cat << 'EOF' > nginx.conf
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location = /healthz {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+EOF
+
+cat << 'EOF' > Dockerfile
+FROM nginx:1.27-alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY site/ /usr/share/nginx/html/
+EXPOSE 80
+HEALTHCHECK --interval=10s --timeout=3s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1/healthz || exit 1
+EOF
+```
+
+## Bước 3: Chạy bằng `docker-compose.yml` và kiểm chứng
+
+```bash
+cat << 'EOF' > docker-compose.yml
+services:
+  web:
+    build: .
+    container_name: lab01_nginx
+    ports:
+      - "127.0.0.1:8095:80"
+EOF
+
+docker compose up -d --build
+```
+
+Đợi vài giây rồi kiểm tra trạng thái healthcheck, nội dung web và log:
+
+```bash
+docker compose ps
+curl -i http://127.0.0.1:8095/healthz
+curl -s http://127.0.0.1:8095/ | grep h1
+docker compose logs --tail 10
+```
+
+Output mong đợi cho `/healthz`:
+
+```text
+HTTP/1.1 200 OK
+...
+Content-Type: text/plain
+
+ok
+```
+
+## Bước 4: Dọn dẹp môi trường (Cleanup)
+
+```bash
+docker compose down --rmi local
+cd ~ && rm -rf ~/lab-docker-nginx
+```
+
+<LabChecklist
+  id="lab-01-deploy-static-site-docker"
+  title="Checklist hoàn thành Lab 01"
+  lang="vi"
+  items={[
+    "Tạo thành công site/index.html, nginx.conf, Dockerfile và docker-compose.yml",
+    "Chạy docker compose up -d --build và thấy trạng thái healthy",
+    "Kiểm tra curl tới /healthz trả về HTTP 200 ok và thấy nội dung HTML",
+    "Dọn dẹp container và thư mục lab sạch sẽ sau khi hoàn tất"
+  ]}
+/>

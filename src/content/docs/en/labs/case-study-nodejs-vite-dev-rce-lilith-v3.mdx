@@ -1,0 +1,111 @@
+---
+title: "Lab 06 (Case Study): Node.js Malware Forensics (_LILITH_VITE_V3), Exposed Vite Dev RCE & Secondary PHP Webshell"
+description: Read-only forensics of recurring Node.js _LILITH_VITE_V3 malware via NODE_OPTIONS shell hooks, root-level RCE caused by running Vite Dev Server in production, and a secondary NONAME9619.php webshell.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../../components/LessonMeta.astro';
+import LabChecklist from '../../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Advanced"
+  time="35 mins"
+  prerequisites={["Linux forensics (ps, ss, cron, shell profiles)", "Node.js security, Nginx Reverse Proxy & PM2"]}
+  lang="en"
+/>
+
+<Aside type="note" title="Forensic Case Status">
+This post-mortem records <strong>Step 1 — read-only forensic investigation</strong> preserving untouched live evidence and establishing the exact safe remediation sequence before removing files or rotating secrets on the client VPS.
+</Aside>
+
+## 1. Context & Why Reinstalling `node_modules` Immediately Re-Infected Both Apps
+
+On a Debian 12 VPS (`<HOSTNAME>`, `<SERVER_IP>`) running Nginx + PM2 + Node.js 22 + MongoDB hosting two Express/Vite applications (`<APP_1>` on `:3000`, `<APP_2>` on `:3001`) as **`root`**, the host had previously suffered an `XMRig` cryptominer incident and subsequently showed `_LILITH_VITE_V3` / `.node_init.cjs` persistence.
+
+Even after operators wiped `node_modules`, reinstalled dependencies, rebuilt bundles, and restarted PM2, read-only SSH inspection revealed **live root malware processes** (`PID 602637`, `602638`) still running and **18 files across both `node_modules` trees** (`vite`, `esbuild`, `rollup`, `postcss`, `picocolors`, `picomatch`, `tinyglobby`) already re-infected:
+
+![Active malware processes, listening sockets, cron jobs, NODE_OPTIONS hooks, and 18 re-infected node_modules files](/images/incidents/2026-12-15-nodejs-vite-rce/01-active-malware-persistence.png)
+
+## 2. Intrusion Chain & Re-Infection Mechanism
+
+```mermaid
+flowchart TD
+    DEV["server.ts spawns createViteServer whenever NODE_ENV !== production"] --> EXP["Nginx proxies public Internet traffic into root Vite Dev Mode + exposed 3000/3001/24678"]
+    EXP --> RCE1["/@id/__vite-browser-external RCE as root & full .env exfiltration"]
+    EXP --> RCE2["ATTACKER_IP drops NONAME9619.php webshell, installs apt php-cli & starts php -S 127.0.0.1:8081"]
+    RCE1 --> PERS["Drops 5 copies of .node_init.cjs + 12h cron + NODE_OPTIONS hooks in /etc/profile & .bashrc"]
+    PERS --> REINF["Admin runs yarn install in root shell -> NODE_OPTIONS reloads injector into 18 fresh node_modules files"]
+    PERS --> C2["C2 polling (:19902), credential exfil (:28891) & lateral probing over 127.0.0.1"]
+```
+
+## 3. Root Cause: Exposed Vite Dev Server, `.env` Dump & C2 IOCs
+
+Inspecting `server.ts`, PM2 error logs, and `.node_init.cjs` (`13674` bytes, SHA-256 `4cadc481b77698cb9a50292debb56d5283d5cf76ddaf4e1b3916e21fdc4bc0be`) established three critical facts:
+
+1. **Unsafe fail-open Dev Mode check (`NODE_ENV !== "production"`):** Both `/opt/<APP_1>/server.ts` (`L381–411`) and `/opt/<APP_2>/server.ts` (`L646–676`) started `createViteServer({ middlewareMode: true })` whenever `NODE_ENV` was not explicitly `"production"`. Neither `.env` set `NODE_ENV=production` (`<APP_1>` ran under `NODE_ENV=development`), launching `esbuild --service=0.25.12` and exposing HMR port `*:24678`.
+2. **Full `.env` secret exfiltration:** At `14:21:37`, `<APP_1>-error.log` recorded a `vite:import-glob` payload dumping `V0_<REDACTED_BASE64>_E` containing `GEMINI_API_KEY`, `AI_API_KEY`, `JWT_SECRET`, `EMAIL_PASS`, and `MONGODB_URI`, plus an HTTP backdoor keyed on `x-amzn-trace-context: Root=1-v39-...`.
+3. **Multi-layer persistence & lateral movement:**
+   - Dual 12-hour cron jobs (`/etc/cron.d/sys-node-sync` and `root` crontab) self-healed by `_hl()`.
+   - Shell hooks injecting `NODE_OPTIONS=--require $HOME/.config/configstore/.node_init.cjs` in `/etc/profile:35`, `/root/.bashrc:19`, and `/root/.profile:10`.
+   - C2 telemetry/RCE on `:19902`, credential exfiltration on `:28891`, and `_sib()` probing localhost ports to spread laterally to the sibling Vite app.
+
+![NODE_ENV check in server.ts, Vite RCE trace, and env secret dump in PM2 logs](/images/incidents/2026-12-15-nodejs-vite-rce/02-vite-dev-rce-and-env-leak.png)
+
+## 4. Secondary Intrusion: `NONAME9619.php` Webshell & Account / `dist/` Audit
+
+Nginx access logs and `/var/log/apt/history.log` exposed a second, independent attacker (`<ATTACKER_IP>`) exploiting the exact same Vite Dev RCE endpoint:
+
+- **14:18:39–14:20:08:** Exploited `/@id/__vite-browser-external:...` as `root`, wrote PHP webshell `/opt/<APP_2>/NONAME9619.php` (`248078` bytes), ran `apt-get install -y --no-install-recommends php-cli` on a pure Node.js server, and launched `php -S 127.0.0.1:8081 -t .` (`PID 602476`).
+- **Uploaded HTML XSS probe:** A `77`-byte HTML payload (`<script>document.title="xss-proof"</script>`) was left inside `/opt/<APP_2>/public/audio/recordings/<PROBE_EMAIL>/`.
+
+![Nginx logs showing Vite RCE dropping NONAME9619.php, apt installing php-cli, and uploaded HTML probe](/images/incidents/2026-12-15-nodejs-vite-rce/03-php-webshell-and-xss-probe.png)
+
+Account and SSH checks confirmed only `root` holds UID `0`, `/root/.ssh/authorized_keys` remained empty (`PasswordAuthentication no`, brute-force blocked at `[preauth]`), and older static `dist/` builds were clean (`DIST_CLEAN`)—simply unused because both apps were stuck in Vite Dev Mode:
+
+![UID 0 accounts, SSH preauth logs, PM2 topology, and static dist/ integrity verification](/images/incidents/2026-12-15-nodejs-vite-rce/04-accounts-ssh-and-dist-check.png)
+
+## 5. Safe Remediation Sequence (Playbook)
+
+When cleaning Node.js malware backed by `NODE_OPTIONS`, **terminate processes, strip cron, and purge `NODE_OPTIONS` from shell profiles BEFORE executing any `yarn`, `npm`, or `pm2` command**:
+
+```bash
+# 1. Kill rogue malware & hidden PHP server
+kill -9 602637 602638 602476
+
+# 2. Remove cron persistence & shell NODE_OPTIONS hooks
+rm -f /etc/cron.d/sys-node-sync
+crontab -l | grep -vE '\.node_init\.cjs|\.v33\.cjs' | crontab -
+sed -i '/\.node_init\.cjs/d' /etc/profile /root/.bashrc /root/.profile
+unset NODE_OPTIONS
+
+# 3. Remove all 5 payload drops, PHP webshell, probe file & rogue php-cli
+rm -f /root/.config/configstore/.node_init.cjs /usr/lib/.node_init.cjs /tmp/.v33.cjs /tmp/.l_bcn.lock
+rm -f /opt/<APP_2>/NONAME9619*
+rm -rf /opt/<APP_2>/public/audio/recordings/<PROBE_EMAIL>
+apt-get purge -y php-cli php8.2-cli php8.2-common php-common && apt-get autoremove -y
+
+# 4. Reinstall cleanly from an unhooked shell and enforce NODE_ENV=production
+for app in /opt/<APP_1> /opt/<APP_2>; do
+  cd "$app" && rm -rf node_modules && yarn install && NODE_ENV=production yarn build
+done
+NODE_ENV=production pm2 reload all --update-env
+```
+
+<Aside type="caution" title="Rotate all .env secrets immediately">
+Because root RCE occurred and PM2 logs captured dumped environment variables, treat <code>GEMINI_API_KEY</code>, <code>AI_API_KEY</code>, <code>JWT_SECRET</code>, SMTP passwords, and MongoDB credentials as compromised and rotate all of them after patching.
+</Aside>
+
+## 6. Hardening & Sign-Off Checklist
+
+<LabChecklist
+  id="lab-06-case-study-nodejs-vite-rce-en"
+  title="Node.js Malware Cleanup & Vite Production Hardening Checklist"
+  lang="en"
+  items={[
+    "Flip server.ts to fail-safe production default: enable createViteServer ONLY when NODE_ENV === 'development'",
+    "Purge NODE_OPTIONS from /etc/profile, .bashrc, .profile and verify unset NODE_OPTIONS before reinstalling node_modules",
+    "Move PM2/Node off root onto an unprivileged user and bind app ports to 127.0.0.1 behind Nginx (block 3000/3001/24678)",
+    "Verify /@id/__vite-browser-external:test no longer hits Vite middleware and zero esbuild/php -S processes remain",
+    "Rotate all API keys, JWT secrets, SMTP/DB credentials and restrict MIME/extensions on public upload routes"
+  ]}
+/>

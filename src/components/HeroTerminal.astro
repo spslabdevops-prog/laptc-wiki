@@ -1,0 +1,447 @@
+---
+interface Props {
+	lang?: 'vi' | 'en';
+}
+
+const { lang = 'vi' } = Astro.props;
+
+const t = {
+	vi: {
+		ariaLabel: 'Terminal minh họa thao tác Quản trị Hệ thống',
+		replay: 'Chạy lại',
+		tabs: {
+			network: 'network',
+			docker: 'docker',
+			linux: 'linux',
+		},
+	},
+	en: {
+		ariaLabel: 'Interactive Linux Systems Terminal Demo',
+		replay: 'Replay',
+		tabs: {
+			network: 'network',
+			docker: 'docker',
+			linux: 'linux',
+		},
+	},
+}[lang];
+
+const snippets = {
+	network: {
+		command: 'dig +short wiki.laptc.cloud && curl -fsI https://wiki.laptc.cloud/healthz',
+		lines: [
+			{ text: '203.0.113.10', tone: 'accent' },
+			{ text: 'HTTP/2 200', tone: 'success' },
+			{ text: 'alt-svc: h3=":443"; ma=2592000', tone: 'muted' },
+			{ text: 'content-type: text/plain', tone: 'muted' },
+			{ text: 'ok', tone: 'success' },
+		],
+	},
+	docker: {
+		command: 'docker compose ps --format "table {{.Name}}\\t{{.Status}}\\t{{.Ports}}"',
+		lines: [
+			{ text: 'NAME       STATUS                   PORTS', tone: 'muted' },
+			{ text: 'wiki_app   Up 14 days (healthy)     127.0.0.1:8080->80/tcp', tone: 'success' },
+			{ text: 'weng_caddy Up 19 days (healthy)     0.0.0.0:80->80, 0.0.0.0:443->443', tone: 'accent' },
+		],
+	},
+	linux: {
+		command: 'systemctl is-active ssh && sudo ufw status | head -n 4',
+		lines: [
+			{ text: 'active', tone: 'success' },
+			{ text: 'Status: active', tone: 'accent' },
+			{ text: 'OpenSSH                    ALLOW       Anywhere', tone: 'default' },
+			{ text: '80/tcp                     ALLOW       Anywhere', tone: 'default' },
+			{ text: '443/tcp                    ALLOW       Anywhere', tone: 'default' },
+		],
+	},
+};
+---
+
+<div
+	class="laptc-terminal-window"
+	role="region"
+	aria-label={t.ariaLabel}
+	data-snippets={JSON.stringify(snippets)}
+>
+	<div class="laptc-terminal-bar">
+		<div class="laptc-terminal-dots" aria-hidden="true">
+			<span class="dot-red"></span>
+			<span class="dot-amber"></span>
+			<span class="dot-green"></span>
+		</div>
+		<span class="laptc-terminal-title">ops@wiki.laptc.cloud ~</span>
+		<button type="button" class="laptc-terminal-replay" title={t.replay} aria-label={t.replay}>
+			↻
+		</button>
+	</div>
+
+	<div class="laptc-terminal-tabs" role="tablist" aria-label="Terminal scenarios">
+		<button
+			type="button"
+			role="tab"
+			aria-selected="true"
+			class="laptc-terminal-tab is-active"
+			data-tab="network"
+		>
+			{t.tabs.network}
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected="false"
+			class="laptc-terminal-tab"
+			data-tab="docker"
+		>
+			{t.tabs.docker}
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected="false"
+			class="laptc-terminal-tab"
+			data-tab="linux"
+		>
+			{t.tabs.linux}
+		</button>
+	</div>
+
+	<div class="laptc-terminal-body">
+		<div class="laptc-terminal-cmd-line">
+			<span class="laptc-prompt" aria-hidden="true">$</span>
+			<span class="laptc-typed-cmd">{snippets.network.command}</span><span class="laptc-cursor" aria-hidden="true"></span>
+		</div>
+		<div class="laptc-terminal-output" aria-live="polite">
+			{snippets.network.lines.map((line) => (
+				<div class={`laptc-out-line tone-${line.tone}`}>{line.text}</div>
+			))}
+		</div>
+	</div>
+</div>
+
+<script>
+	interface TerminalLine {
+		text: string;
+		tone: 'default' | 'muted' | 'accent' | 'success';
+	}
+	interface TerminalSnippet {
+		command: string;
+		lines: TerminalLine[];
+	}
+
+	function initHeroTerminals() {
+		const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+		document.querySelectorAll<HTMLElement>('.laptc-terminal-window').forEach((win) => {
+			if (win.dataset.initialized === 'true') return;
+			win.dataset.initialized = 'true';
+
+			const raw = win.dataset.snippets;
+			if (!raw) return;
+
+			let snippets: Record<string, TerminalSnippet>;
+			try {
+				snippets = JSON.parse(raw);
+			} catch {
+				return;
+			}
+
+			const tabs = Array.from(win.querySelectorAll<HTMLButtonElement>('.laptc-terminal-tab'));
+			const replayBtn = win.querySelector<HTMLButtonElement>('.laptc-terminal-replay');
+			const cmdEl = win.querySelector<HTMLElement>('.laptc-typed-cmd');
+			const outEl = win.querySelector<HTMLElement>('.laptc-terminal-output');
+			if (!cmdEl || !outEl) return;
+
+			let currentTab = 'network';
+			let runToken = 0;
+
+			const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+			async function playScenario(key: string, animate: boolean) {
+				const snippet = snippets[key];
+				if (!snippet || !cmdEl || !outEl) return;
+
+				currentTab = key;
+				const token = ++runToken;
+
+				tabs.forEach((tab) => {
+					const active = tab.dataset.tab === key;
+					tab.classList.toggle('is-active', active);
+					tab.setAttribute('aria-selected', active ? 'true' : 'false');
+				});
+
+				if (!animate || reducedMotion) {
+					cmdEl.textContent = snippet.command;
+					outEl.innerHTML = '';
+					snippet.lines.forEach((line) => {
+						const div = document.createElement('div');
+						div.className = `laptc-out-line tone-${line.tone} is-visible`;
+						div.textContent = line.text;
+						outEl.appendChild(div);
+					});
+					return;
+				}
+
+				cmdEl.textContent = '';
+				outEl.innerHTML = '';
+
+				// Type command smoothly
+				const chars = Array.from(snippet.command);
+				for (let i = 0; i < chars.length; i++) {
+					if (token !== runToken) return;
+					cmdEl.textContent += chars[i];
+					await sleep(i % 4 === 0 ? 20 : 12);
+				}
+
+				await sleep(160);
+				if (token !== runToken) return;
+
+				for (const line of snippet.lines) {
+					if (token !== runToken) return;
+					const div = document.createElement('div');
+					div.className = `laptc-out-line tone-${line.tone}`;
+					div.textContent = line.text;
+					outEl.appendChild(div);
+					requestAnimationFrame(() => div.classList.add('is-visible'));
+					await sleep(75);
+				}
+			}
+
+			tabs.forEach((tab) => {
+				tab.addEventListener('click', () => {
+					const key = tab.dataset.tab;
+					if (key) void playScenario(key, true);
+				});
+			});
+
+			replayBtn?.addEventListener('click', () => {
+				void playScenario(currentTab, true);
+			});
+
+			void playScenario('network', !reducedMotion);
+		});
+	}
+
+	initHeroTerminals();
+	document.addEventListener('astro:page-load', initHeroTerminals);
+</script>
+
+<style>
+	.laptc-terminal-window {
+		position: relative;
+		width: 100%;
+		border-radius: 0.9rem;
+		border: 1px solid var(--laptc-border-strong);
+		background: #090f1d;
+		box-shadow:
+			0 22px 48px -18px rgba(2, 6, 23, 0.7),
+			0 0 0 1px rgba(34, 211, 238, 0.08);
+		overflow: hidden;
+		font-family: var(--sl-font-mono);
+		text-align: start;
+		--mouse-x: 50%;
+		--mouse-y: 50%;
+	}
+
+	.laptc-terminal-window::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: radial-gradient(
+			320px circle at var(--mouse-x) var(--mouse-y),
+			rgba(34, 211, 238, 0.14),
+			transparent 70%
+		);
+		opacity: 0;
+		transition: opacity 0.25s ease;
+	}
+
+	.laptc-terminal-window:hover::before {
+		opacity: 1;
+	}
+
+	.laptc-terminal-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0.65rem 0.9rem;
+		background: rgba(15, 23, 42, 0.92);
+		border-bottom: 1px solid #1e293b;
+	}
+
+	.laptc-terminal-dots {
+		display: flex;
+		align-items: center;
+		gap: 0.42rem;
+	}
+
+	.laptc-terminal-dots span {
+		width: 0.68rem;
+		height: 0.68rem;
+		border-radius: 9999px;
+		display: inline-block;
+	}
+
+	.dot-red {
+		background: #ef4444;
+	}
+
+	.dot-amber {
+		background: #f59e0b;
+	}
+
+	.dot-green {
+		background: #10b981;
+	}
+
+	.laptc-terminal-title {
+		font-size: 0.74rem;
+		color: #94a3b8;
+		letter-spacing: 0.01em;
+	}
+
+	.laptc-terminal-replay {
+		background: transparent;
+		border: 1px solid #334155;
+		color: #94a3b8;
+		border-radius: 0.38rem;
+		width: 1.55rem;
+		height: 1.55rem;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 0.85rem;
+		cursor: pointer;
+		transition: color 0.15s ease, border-color 0.15s ease, transform 0.2s ease;
+	}
+
+	.laptc-terminal-replay:hover {
+		color: #67e8f9;
+		border-color: #22d3ee;
+		transform: rotate(-35deg);
+	}
+
+	.laptc-terminal-tabs {
+		display: flex;
+		gap: 0.35rem;
+		padding: 0.45rem 0.85rem;
+		background: rgba(15, 23, 42, 0.65);
+		border-bottom: 1px solid #1e293b;
+	}
+
+	.laptc-terminal-tab {
+		background: transparent;
+		border: 1px solid transparent;
+		color: #94a3b8;
+		font-family: var(--sl-font-mono);
+		font-size: 0.74rem;
+		padding: 0.22rem 0.62rem;
+		border-radius: 0.4rem;
+		cursor: pointer;
+		transition: all 0.16s ease;
+	}
+
+	.laptc-terminal-tab:hover {
+		color: #e2e8f0;
+		background: rgba(30, 41, 59, 0.7);
+	}
+
+	.laptc-terminal-tab.is-active {
+		color: #67e8f9;
+		background: rgba(34, 211, 238, 0.12);
+		border-color: rgba(34, 211, 238, 0.32);
+	}
+
+	.laptc-terminal-body {
+		padding: 1rem 1rem 1.15rem;
+		min-height: 11.75rem;
+		font-size: 0.78rem;
+		line-height: 1.6;
+		color: #e2e8f0;
+		overflow-x: auto;
+	}
+
+	.laptc-terminal-cmd-line {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 0.45rem;
+		margin-bottom: 0.7rem;
+		color: #f8fafc;
+		font-weight: 500;
+		word-break: break-word;
+	}
+
+	.laptc-prompt {
+		color: #34d399;
+		font-weight: 700;
+		user-select: none;
+	}
+
+	.laptc-cursor {
+		display: inline-block;
+		width: 0.48rem;
+		height: 0.95rem;
+		background: #34d399;
+		vertical-align: -0.15rem;
+		margin-left: 0.15rem;
+		animation: laptc-blink 1.05s steps(2, start) infinite;
+	}
+
+	.laptc-terminal-output {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+
+	.laptc-out-line {
+		white-space: pre;
+		opacity: 0;
+		transform: translateY(3px);
+		transition: opacity 0.2s ease, transform 0.2s ease;
+	}
+
+	.laptc-out-line.is-visible {
+		opacity: 1;
+		transform: translateY(0);
+	}
+
+	.tone-default {
+		color: #cbd5e1;
+	}
+
+	.tone-muted {
+		color: #94a3b8;
+	}
+
+	.tone-accent {
+		color: #67e8f9;
+	}
+
+	.tone-success {
+		color: #34d399;
+		font-weight: 600;
+	}
+
+	@keyframes laptc-blink {
+		0%, 49% {
+			opacity: 1;
+		}
+		50%, 100% {
+			opacity: 0;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.laptc-cursor {
+			animation: none;
+			opacity: 0.85;
+		}
+		.laptc-out-line {
+			opacity: 1;
+			transform: none;
+			transition: none;
+		}
+	}
+</style>

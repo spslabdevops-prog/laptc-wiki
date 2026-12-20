@@ -1,0 +1,60 @@
+---
+title: "Cheatsheet: Linux CLI, Systemd & Networking"
+description: Bảng tra cứu nhanh các lệnh Linux, phân quyền, systemd, đọc log và chẩn đoán mạng thường dùng nhất hàng ngày.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="tip" title="Dùng để tra cứu nhanh">
+Nếu bạn mới học lần đầu, hãy đọc phần giải thích bản chất trong [01. Nền tảng Linux](/linux/filesystem-and-cli/) và [02. Mạng máy tính](/networking/ip-subnet-dns/) trước khi copy lệnh.
+</Aside>
+
+## 1. Điều hướng, File & Phân quyền
+
+| Mục đích | Lệnh |
+| :--- | :--- |
+| Xem vị trí đang đứng | `pwd` |
+| Liệt kê chi tiết cả file ẩn + dung lượng dễ đọc | `ls -lah` |
+| Tạo nhiều cấp thư mục cùng lúc | `mkdir -p ~/app/logs ~/app/config` |
+| Tìm file theo tên | `find /etc -type f -name "*.conf"` |
+| Đổi quyền script / thư mục (`rwxr-xr-x`) | `chmod 755 script.sh` |
+| Khóa quyền file nhạy cảm (`.env`, SSH key) | `chmod 600 .env` |
+| Đổi chủ sở hữu đệ quy | `sudo chown -R user:group /opt/app` |
+
+## 2. Đọc Log & Tìm kiếm nhanh
+
+| Mục đích | Lệnh |
+| :--- | :--- |
+| Theo dõi log chạy theo thời gian thực | `tail -f /var/log/nginx/error.log` |
+| Tìm chữ không phân biệt hoa/thường kèm số dòng | `grep -ni "error" app.log` |
+| Lọc đệ quy trong cả thư mục | `grep -rn "proxy_pass" /etc/nginx/` |
+| Xem log của systemd service (50 dòng cuối) | `sudo journalctl -u ssh -n 50 --no-pager` |
+| Theo dõi log systemd service realtime | `sudo journalctl -u nginx -f` |
+| Xem toàn bộ log lỗi từ mức `err` trở lên | `sudo journalctl -p err -n 40 --no-pager` |
+
+## 3. Tài nguyên & Quản lý `systemd`
+
+| Mục đích | Lệnh |
+| :--- | :--- |
+| Kiểm tra uptime & Load Average | `uptime` |
+| Kiểm tra RAM thực tế còn dùng được (`available`) | `free -h` |
+| Kiểm tra dung lượng các phân vùng đĩa | `df -h` |
+| Tìm thư mục chiếm nhiều dung lượng nhất | `sudo du -h --max-depth=1 /var \| sort -hr` |
+| Top 10 tiến trình ngốn RAM nhất | `ps aux --sort=-%mem \| head -n 10` |
+| Kiểm tra / Bật / Tải lại / Tự khởi động service | `sudo systemctl status \| start \| reload \| enable --now <svc>` |
+| Nạp lại cấu hình sau khi sửa file `.service` | `sudo systemctl daemon-reload` |
+| Kiểm tra tiến trình bị kernel giết do hết RAM | `sudo dmesg -T \| grep -i oom` |
+
+## 4. Mạng, DNS, SSH & Tường lửa (`ufw`)
+
+| Mục đích | Lệnh |
+| :--- | :--- |
+| Xem IP các interface gọn gàng | `ip -br a` |
+| Xem các port TCP/UDP đang `LISTEN` | `sudo ss -tulnp` |
+| Truy vấn nhanh bản ghi DNS qua Cloudflare `1.1.1.1` | `dig @1.1.1.1 wiki.laptc.cloud A +noall +answer` |
+| Kiểm tra HTTP/HTTPS header trả về | `curl -I https://wiki.laptc.cloud/` |
+| Theo dõi toàn bộ chuyển hướng và TLS handshake | `curl -vIL https://wiki.laptc.cloud/` |
+| Tạo khóa SSH Ed25519 | `ssh-keygen -t ed25519 -C "note"` |
+| Chuyển tiếp cổng an toàn qua SSH tunnel | `ssh -N -L 8080:127.0.0.1:8080 my-vps` |
+| Mở SSH, HTTP, HTTPS rồi bật `ufw` | `sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable` |
+| Xem luật firewall đánh số thứ tự | `sudo ufw status numbered` |

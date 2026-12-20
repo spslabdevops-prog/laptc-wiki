@@ -1,0 +1,129 @@
+---
+interface Props {
+	level?: 'Beginner' | 'Core' | 'Intermediate';
+	time?: string;
+	prerequisites?: string[];
+	lang?: 'vi' | 'en';
+}
+
+const {
+	level = 'Beginner',
+	time,
+	prerequisites = [],
+	lang = 'vi',
+} = Astro.props;
+
+const labels = {
+	vi: {
+		level: 'Cấp độ',
+		time: 'Thời lượng',
+		prereq: 'Yêu cầu trước',
+		none: 'Không yêu cầu',
+		levels: {
+			Beginner: 'Beginner — Người mới',
+			Core: 'Core — Nền tảng',
+			Intermediate: 'Intermediate — Trung cấp',
+		},
+	},
+	en: {
+		level: 'Level',
+		time: 'Estimated time',
+		prereq: 'Prerequisites',
+		none: 'None',
+		levels: {
+			Beginner: 'Beginner',
+			Core: 'Core',
+			Intermediate: 'Intermediate',
+		},
+	},
+}[lang];
+
+const levelTone =
+	level === 'Beginner' ? 'emerald' : level === 'Core' ? 'cyan' : 'amber';
+---
+
+<aside class="laptc-lesson-meta" aria-label={lang === 'vi' ? 'Thông tin bài học' : 'Lesson metadata'}>
+	<div class="laptc-meta-item">
+		<span class="laptc-meta-label">{labels.level}</span>
+		<span class={`laptc-level-badge laptc-level-${levelTone}`}>
+			{labels.levels[level]}
+		</span>
+	</div>
+
+	{time && (
+		<div class="laptc-meta-item">
+			<span class="laptc-meta-label">{labels.time}</span>
+			<span class="laptc-meta-value">⏱ {time}</span>
+		</div>
+	)}
+
+	<div class="laptc-meta-item laptc-meta-prereq">
+		<span class="laptc-meta-label">{labels.prereq}</span>
+		<span class="laptc-meta-value">
+			{prerequisites.length > 0 ? prerequisites.join(' · ') : labels.none}
+		</span>
+	</div>
+</aside>
+
+<style>
+	.laptc-lesson-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.85rem 1.5rem;
+		align-items: center;
+		padding: 0.9rem 1.15rem;
+		margin-block: 0.75rem 1.75rem;
+		border-radius: 0.75rem;
+		background: var(--laptc-surface);
+		border: 1px solid var(--laptc-border-strong);
+		font-size: 0.9rem;
+	}
+
+	.laptc-meta-item {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin-top: 0 !important;
+	}
+
+	.laptc-meta-label {
+		color: var(--sl-color-gray-3);
+		font-size: 0.8rem;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		font-weight: 600;
+	}
+
+	.laptc-meta-value {
+		color: var(--sl-color-white);
+		font-weight: 500;
+	}
+
+	.laptc-level-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.18rem 0.6rem;
+		border-radius: 9999px;
+		font-family: var(--sl-font-mono);
+		font-size: 0.78rem;
+		font-weight: 600;
+	}
+
+	.laptc-level-emerald {
+		background: var(--laptc-emerald-bg);
+		border: 1px solid var(--laptc-emerald-border);
+		color: var(--laptc-emerald-text);
+	}
+
+	.laptc-level-cyan {
+		background: var(--laptc-cyan-bg);
+		border: 1px solid var(--laptc-cyan-border);
+		color: var(--laptc-cyan-text);
+	}
+
+	.laptc-level-amber {
+		background: rgba(245, 158, 11, 0.14);
+		border: 1px solid rgba(245, 158, 11, 0.35);
+		color: #fbbf24;
+	}
+</style>

@@ -1,0 +1,86 @@
+---
+title: "Lab 05 (Case Study): Cứu hộ WordPress HTTP 500 do wp-config.php rỗng & xung đột Child Theme"
+description: Truy vết từng phút sự cố WordPress Production gặp lỗi HTTP 500 vì wp-config.php về 0 byte trong lúc deactivate-multi plugin, kéo theo fatal error lệch Child Theme khi thao tác admin và quy trình phục hồi sạch bằng WP-CLI.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Intermediate"
+  time="30 phút"
+  prerequisites={["Quản trị hosting Linux & WP-CLI", "Đọc Access Log & PHP Error Log"]}
+  lang="vi"
+/>
+
+## 1. Bối cảnh & Chuỗi hai lớp lỗi nối tiếp
+
+Một hệ thống WordPress + WooCommerce sản xuất (`44` plugin kích hoạt, `15` plugin tắt) đột ngột sập toàn trang với **`HTTP 500`**. Khi đọc trạng thái filesystem và chạy CLI kiểm tra lõi WordPress, nguyên nhân trực tiếp đầu tiên lộ rõ: file **`wp-config.php` bị cắt rỗng về `0` byte** lúc `08:40 +0700`, khiến `wp-blog-header.php` không nạp được hàm `wp()`:
+
+![Kiểm tra wp-config.php về 0 byte và fatal error tại wp-blog-header.php](/images/incidents/2026-12-14/01-wp-config-empty-fatal-500.png)
+
+## 2. Truy vết Access Log: Thủ phạm `deactivate-multi` & xung đột Theme
+
+```mermaid
+flowchart LR
+    T1["08:39:39 · Cấu hình plugin bảo mật SSL"] --> T2["08:40:13 · Gửi lệnh bulk deactivate-multi=true"]
+    T2 --> E1["08:40:40 · Race write / fatal làm wp-config.php còn 0 byte -> HTTP 500"]
+    E1 --> FIX1["08:53 · Khôi phục wp-config.php (3325 bytes) + nâng WP_MEMORY_LIMIT lên 512M"]
+    FIX1 --> T3["08:55:00 · Đổi nhầm sang WRONG_CHILD_THEME"]
+    T3 --> E2["Fatal: Class THEME_HELPER_CLASS not found trong THEME_CORE_PLUGIN"]
+    E2 --> FINAL["Khôi phục đúng ORIGINAL_CHILD_THEME + 44 plugin -> HTTP 200 (477144 bytes)"]
+```
+
+### Lớp lỗi 1 (`08:40 +0700`): `wp-config.php` về 0 byte khi tắt hàng loạt plugin
+
+Đối chiếu `access-logs` với `wp-admin/error_log` (theo UTC = +07h), ngay trước thời điểm HTTP 500 có thao tác mở trang `really-simple-security`, tiếp theo là **`POST /wp-admin/plugins.php`** và **`GET /wp-admin/plugins.php?deactivate-multi=true`**. Trong lúc các hook gỡ bỏ chạy đồng thời (`<PAYMENT_PLUGIN_A>`, `<PAYMENT_PLUGIN_B>` báo thiếu bảng `<PAYMENT_CRON_TABLE>`), tiến trình ghi lại file cấu hình (`litespeed-cache` / `really-simple-ssl`) gặp gián đoạn làm `wp-config.php` bị truncate xuống `0` byte:
+
+![Access log ghi nhận deactivate-multi lúc 08:40:13 và error_log lúc hủy kích hoạt plugin thanh toán](/images/incidents/2026-12-14/02-access-log-deactivate-multi.png)
+
+### Lớp lỗi 2 (`08:55 +0700`): Đổi nhầm Child Theme gây Fatal Error Elementor
+
+Sau khi phục hồi tạm `wp-config.php`, thao tác kích hoạt nhầm `<WRONG_CHILD_THEME>` trong `wp-admin/themes.php` làm plugin lõi `<THEME_CORE_PLUGIN>` (được thiết kế gắn chặt với `<ORIGINAL_THEME>` / `<ORIGINAL_CHILD_THEME>` từ access log trước sự cố) không tìm thấy class `<THEME_HELPER_CLASS>`:
+
+![Fatal error khi nạp WRONG_CHILD_THEME làm thiếu class THEME_HELPER_CLASS](/images/incidents/2026-12-14/03-theme-mismatch-fatal.png)
+
+## 3. Quy trình phục hồi sạch bằng WP-CLI
+
+Thay vì chỉnh sửa mò mẫm trên giao diện web đang lỗi, toàn bộ bước phục hồi được thực hiện qua SSH + WP-CLI:
+
+1. **Khôi phục & kiểm tra `wp-config.php` (`3325` bytes)**: Nạp lại đúng chuỗi thông số database (`<DB_PREFIX>_`) và nâng `WP_MEMORY_LIMIT` từ `128M` lên **`512M`** để tránh cạn bộ nhớ khi nạp nhiều plugin WooCommerce/Elementor.
+2. **Kiểm tra cú pháp PHP (`php -l wp-config.php`) & kết nối DB (`wp db check`)**.
+3. **Kích hoạt lại đúng `44` plugin sản xuất** (giữ nguyên trạng thái tắt của 15 plugin phụ để không phát sinh xung đột mới).
+4. **Chuyển theme về `<ORIGINAL_CHILD_THEME>`**, xả cache trang và xóa CSS Cache của Elementor.
+
+```bash
+php -l ~/public_html/wp-config.php
+wp db check
+wp theme activate <ORIGINAL_CHILD_THEME>
+wp plugin activate $(tr '\n' ' ' < /tmp/active_plugins_before_incident.txt)
+wp elementor flush-css
+```
+
+<Aside type="caution" title="Tuyệt đối không dùng wp plugin activate --all">
+Kích hoạt toàn bộ bằng cờ <code>--all</code> sẽ bật lại cả các plugin cũ đang tắt chủ đích (trong ca này là 15 plugin không dùng), dễ gây xung đột dữ liệu hoặc lỗi trắng trang lần hai.
+</Aside>
+
+## 4. Nghiệm thu đa tầng sau phục hồi
+
+Kiểm tra thực tế trả về **`HTTP Status: 200`**, dung lượng HTML **`477144` bytes**, đầy đủ thẻ đóng `</html>`, không còn thông báo `wp-die-message`, và toàn bộ tài nguyên CSS/JS tải `HTTP 200`:
+
+![Kết quả phục hồi 44/44 plugin, theme gốc và HTTP 200 HTML 477144 bytes](/images/incidents/2026-12-14/04-restore-and-verify.png)
+
+## 5. Checklist trước khi thao tác hàng loạt trên WordPress
+
+<LabChecklist
+  id="lab-05-case-study-wp-recovery"
+  title="Checklist bảo vệ WordPress khi cập nhật hoặc tắt plugin"
+  lang="vi"
+  items={[
+    "Sao lưu wp-config.php và danh sách wp plugin list --status=active trước mọi đợt bảo trì",
+    "Tắt hoặc bật từng nhóm plugin nhỏ, tránh chạy deactivate-multi khi có plugin ghi wp-config.php (SSL/Cache)",
+    "Kiểm tra sự phụ thuộc giữa theme hiện tại và plugin lõi (Elementor addon) trước khi đổi Child Theme",
+    "Đặt quyền tệp wp-config.php an toàn (440/640) và kiểm chứng bằng curl kiểm tra thẻ đóng </html> thay vì chỉ nhìn mã HTTP"
+  ]}
+/>

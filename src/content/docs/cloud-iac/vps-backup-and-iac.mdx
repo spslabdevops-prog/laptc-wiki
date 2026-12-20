@@ -1,0 +1,125 @@
+---
+title: "Cloud VPS, Nhập môn IaC & Chiến lược Backup 3-2-1"
+description: Hiểu mô hình IaaS/PaaS, phân biệt Ansible vs Terraform và xây dựng chiến lược Backup 3-2-1 kèm kiểm thử khôi phục thực tế.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="20 phút"
+  prerequisites={["Docker Compose, Volumes & Container Networking"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Máy chủ có thể chết ổ cứng, nhà cung cấp Cloud có thể gặp sự cố khu vực, hoặc chính bạn có thể gõ nhầm lệnh xóa nhầm dữ liệu. Một SysAdmin chuyên nghiệp không cầu mong server không bao giờ hỏng — mà luôn chuẩn bị sẵn phương án **dựng lại hạ tầng nhanh chóng (IaC)** và **khôi phục dữ liệu nguyên vẹn (Backup & Restore)**.
+
+## 2. Khái niệm cốt lõi
+
+### Cloud VPS (IaaS) vs PaaS
+
+- **IaaS (Infrastructure as a Service — ví dụ VPS, AWS EC2, DigitalOcean Droplet)**: Nhà cung cấp giao cho bạn máy ảo Linux trắng + mạng. Bạn tự do hoàn toàn cài Docker, Caddy, PostgreSQL nhưng cũng tự chịu trách nhiệm bảo mật, cập nhật và backup.
+- **PaaS (Platform as a Service — ví dụ Cloudflare Pages, Vercel, Railway)**: Bạn chỉ đẩy code lên, nền tảng tự lo runtime, SSL và mở rộng. Đổi lại chi phí thường cao hơn khi scale lớn và ít quyền can thiệp hệ điều hành.
+
+### Nhập môn Infrastructure as Code (IaC): Terraform vs Ansible
+
+| Công cụ | Vai trò chính | Dùng khi nào? |
+| :--- | :--- | :--- |
+| **Terraform / OpenTofu** | **Provisioning** (Khởi tạo tài nguyên) | Tạo mới VPS, tạo bản ghi DNS trên Cloudflare, cấu hình VPC, Firewall ở tầng Cloud Provider. |
+| **Ansible** | **Configuration Management** (Cấu hình bên trong OS) | SSH vào 1 hoặc 10 server Ubuntu có sẵn để cài Docker, tạo user, bật `ufw`, đẩy file cấu hình đồng loạt. |
+
+Cả hai công cụ này đều hướng tới tính **Idempotency** (chạy lại nhiều lần vẫn ra đúng trạng thái mong muốn mà không tạo trùng lặp).
+
+### Chiến lược Backup vàng: Quy tắc 3-2-1
+
+Đừng bao giờ lưu bản backup nằm chung trên cùng ổ cứng của VPS đang chạy ứng dụng! Nếu VPS chết hoặc bị khóa tài khoản, cả ứng dụng lẫn backup sẽ mất cùng lúc.
+
+```mermaid
+flowchart LR
+    SRC["Dữ liệu gốc trên VPS (Database + Config)"] --> C1["Bản 1: Snapshot / Dump cục bộ (nội bộ VPS)"]
+    SRC --> C2["Bản 2: Lưu trên thiết bị/máy khác (NAS hoặc Server phụ)"]
+    SRC --> C3["Bản 3: Lưu ngoài địa điểm (Off-site Cloud Object Storage S3/R2)"]
+```
+
+Ý nghĩa của **3-2-1**:
+- **3 bản sao dữ liệu**: 1 bản đang chạy chính + ít nhất 2 bản backup.
+- **2 loại môi trường lưu trữ khác nhau**: Ví dụ ổ đĩa VPS + Object Storage (AWS S3 / Cloudflare R2).
+- **1 bản lưu khác địa điểm vật lý (Off-site)**: Tách khỏi nhà cung cấp hoặc datacenter chính.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Viết script backup an toàn cho Database trong Docker & cấu hình
+
+Tạo thư mục lưu script và thử nghiệm quy trình sao lưu chuẩn:
+
+```bash
+mkdir -p /opt/backups/scripts
+cat << 'EOF' > /opt/backups/scripts/backup-db.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+BACKUP_DIR="/opt/backups/daily"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$BACKUP_DIR"
+
+# 1. Dump database sạch bằng pg_dump (nén gzip ngay lập tức)
+docker exec mystack_db pg_dump -U appuser appdb | gzip > "$BACKUP_DIR/appdb_${TIMESTAMP}.sql.gz"
+
+# 2. Đóng gói các file cấu hình quan trọng (Caddyfile, docker-compose, .env)
+tar -czf "$BACKUP_DIR/configs_${TIMESTAMP}.tar.gz" /opt/wiki/docker-compose.yml /opt/wiki/.env
+
+# 3. Xóa các bản backup cũ hơn 14 ngày để không đầy đĩa
+find "$BACKUP_DIR" -type f -mtime +14 -delete
+
+echo "[OK] Backup completed at $TIMESTAMP"
+EOF
+
+chmod 700 /opt/backups/scripts/backup-db.sh
+```
+
+Giải thích tham số:
+- `set -euo pipefail`: Dừng script ngay lập tức nếu bất kỳ lệnh nào lỗi (tránh tạo ra file backup rỗng mà vẫn báo thành công!).
+- `docker exec ... pg_dump`: Luôn dùng công cụ dump chính thống thay vì copy sống thư mục `/var/lib/postgresql/data` khi database đang ghi dữ liệu.
+- `-mtime +14 -delete`: Chính sách giữ bản sao lưu (*retention policy*) 14 ngày gần nhất.
+
+### Bước 2: Lên lịch tự động bằng `cron` & đồng bộ ra ngoài (`rclone` / `rsync`)
+
+Mở crontab của `root` hoặc user vận hành (`crontab -e`) để chạy tự động lúc `02:00` sáng mỗi ngày:
+
+```cron
+0 2 * * * /opt/backups/scripts/backup-db.sh >> /var/log/laptc-backup.log 2>&1
+```
+
+Sau bước tạo file `.sql.gz` và `.tar.gz`, dùng `rclone sync` (hoặc `aws s3 cp`) đẩy thư mục `/opt/backups/daily` lên **Cloudflare R2 / AWS S3** để hoàn tất quy tắc **Off-site**.
+
+<Aside type="caution" title="Chưa test Restore = Chưa có Backup">
+Rất nhiều đội ngũ chỉ phát hiện file backup bị rỗng 0 KB hoặc thiếu mật khẩu giải mã đúng lúc sự cố xảy ra. Hãy định kỳ mỗi tháng 1 lần tải bản backup mới nhất về máy Lab và thử phục hồi vào một container trống để chắc chắn dữ liệu dùng được.
+</Aside>
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Copy trực tiếp thư mục dữ liệu database khi DB đang chạy**: Gây lỗi toàn vẹn dữ liệu (*corrupted pages*) khi khôi phục. Luôn dùng `pg_dump`, `mysqldump`/`mariadb-dump` hoặc snapshot ở tầng filesystem có khóa ghi.
+- **Lưu backup cùng ổ đĩa với app mà không đặt giới hạn ngày lưu**: Vài tháng sau, chính thư mục `/backups` làm đầy 100% ổ cứng khiến database sập.
+- **Không mã hóa bản backup khi đẩy lên Cloud bên thứ ba**: Backup chứa dữ liệu người dùng và `.env`; hãy bật mã hóa phía server (SSE) hoặc mã hóa file trước khi upload.
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Kết hợp **IaC** (tài liệu hóa cấu hình trong Git) và **Backup 3-2-1 có kiểm thử restore** là tấm lưới an toàn vững chắc nhất cho mọi hệ thống.
+
+<LabChecklist
+  id="cloud-iac-vps-backup-and-iac"
+  title="Checklist thực hành Cloud, IaC & Backup"
+  lang="vi"
+  items={[
+    "Phân biệt được vai trò của Terraform (tạo hạ tầng) và Ansible (cấu hình OS)",
+    "Hiểu rõ 3 tầng của chiến lược Backup 3-2-1",
+    "Biết vì sao phải dùng pg_dump/mysqldump thay vì copy thẳng thư mục data đang chạy",
+    "Lên kế hoạch kiểm thử restore định kỳ và xóa tự động các bản backup quá hạn"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 07: Đọc Log, Giám sát & Tư duy Xử lý sự cố](/observability/logs-and-troubleshooting/)

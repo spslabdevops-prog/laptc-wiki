@@ -1,0 +1,80 @@
+---
+title: Từ điển thuật ngữ SysAdmin & DevOps cốt lõi
+description: Giải thích ngắn gọn, dễ hiểu hơn 30 thuật ngữ hạ tầng quan trọng mà người mới sẽ gặp liên tục khi đọc tài liệu và vận hành server.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="12 phút"
+  prerequisites={[]}
+  lang="vi"
+/>
+
+<Aside type="tip" title="Cách dùng trang này">
+Bạn **không cần học thuộc hết** một lần. Hãy đánh dấu trang này lại (bookmark) để tra cứu nhanh bất cứ khi nào bắt gặp một từ khóa tiếng Anh lạ trong các bài học sau.
+</Aside>
+
+## 1. Hệ điều hành & Linux
+
+| Thuật ngữ | Giải thích đơn giản | Ngữ cảnh thực tế |
+| :--- | :--- | :--- |
+| **Kernel** | Phần lõi của hệ điều hành, giao tiếp trực tiếp với phần cứng (CPU, RAM, ổ đĩa, card mạng). | Kiểm tra phiên bản kernel bằng `uname -r`. |
+| **Shell (`bash`, `zsh`)** | Chương trình nhận lệnh bạn gõ từ terminal và chuyển cho hệ điều hành thực thi. | Giao diện dòng lệnh mặc định khi SSH vào Ubuntu là `bash`. |
+| **Daemon / Service** | Chương trình chạy ngầm liên tục không cần cửa sổ giao diện (thường có chữ `d` ở cuối tên). | `sshd`, `nginx`, `dockerd`, `caddy`. |
+| **PID (Process ID)** | Mã số định danh duy nhất của một tiến trình đang chạy trên hệ thống. | Dùng `kill <PID>` để dừng một tiến trình bị treo. |
+| **FHS (Filesystem Hierarchy Standard)** | Quy chuẩn bố trí thư mục trên Linux bắt đầu từ `/`. | File cấu hình nằm ở `/etc`, log nằm ở `/var/log`. |
+| **Mount** | Gắn một ổ đĩa, phân vùng hoặc thư mục mạng vào một đường dẫn cụ thể trong cây `/`. | Gắn ổ dữ liệu phụ vào `/mnt/data`. |
+| **Environment Variable (Biến môi trường)** | Cặp `KEY=VALUE` truyền cấu hình động (API key, DB URL, port) cho ứng dụng mà không sửa code. | File `.env` khi chạy Docker Compose. |
+
+## 2. Mạng & Giao thức (Networking)
+
+| Thuật ngữ | Giải thích đơn giản | Ngữ cảnh thực tế |
+| :--- | :--- | :--- |
+| **IP Address (IPv4 / IPv6)** | Địa chỉ định danh thiết bị trên mạng (ví dụ `203.0.113.10` hoặc IP nội bộ `127.0.0.1`). | Trỏ domain về Public IP của VPS. |
+| **Loopback (`127.0.0.1` / `localhost`)** | Địa chỉ tự trỏ về chính máy hiện tại, không đi ra mạng bên ngoài. | Ứng dụng bind `127.0.0.1:8080` chỉ cho máy local/proxy nội bộ truy cập. |
+| **Port (Cổng)** | "Số phòng" từ `0`–`65535` giúp phân biệt nhiều dịch vụ chạy trên cùng một IP. | SSH (`22`), HTTP (`80`), HTTPS (`443`), PostgreSQL (`5432`). |
+| **CIDR / Subnet** | Cách viết dải địa chỉ IP gọn (ví dụ `192.168.1.0/24` gồm 256 địa chỉ). | Khai báo dải mạng cho Firewall hoặc VPC Cloud. |
+| **DNS (Domain Name System)** | "Danh bạ điện thoại" dịch tên miền dễ nhớ (`wiki.laptc.cloud`) sang địa chỉ IP. | Tạo bản ghi `A` hoặc `CNAME` trên Cloudflare. |
+| **TTL (Time To Live)** | Thời gian (tính bằng giây) bản ghi DNS được lưu cache trước khi hỏi lại máy chủ gốc. | Giảm TTL xuống `60` giây trước khi đổi IP server. |
+| **NAT (Network Address Translation)** | Cơ chế cho phép nhiều máy dùng IP nội bộ đi ra Internet thông qua chung 1 Public IP. | Router Wi-Fi ở nhà hoặc Docker bridge network. |
+| **Firewall** | Tường lửa lọc lưu lượng mạng vào/ra dựa trên IP, port và giao thức. | `ufw` trên Ubuntu chỉ mở cổng `22`, `80`, `443`. |
+
+## 3. Web Server, Proxy & Bảo mật kết nối
+
+| Thuật ngữ | Giải thích đơn giản | Ngữ cảnh thực tế |
+| :--- | :--- | :--- |
+| **Reverse Proxy** | Máy chủ đứng trước nhận request từ người dùng rồi chuyển tiếp vào ứng dụng backend phía sau. | Caddy hoặc Nginx đứng ở cổng `443` trỏ vào `127.0.0.1:8080`. |
+| **TLS / SSL** | Giao thức mã hóa dữ liệu truyền giữa trình duyệt và server (tạo nên `HTTPS`). | Chứng chỉ miễn phí từ Let's Encrypt tự gia hạn mỗi 90 ngày. |
+| **TLS Termination** | Reverse Proxy giải mã kết nối HTTPS từ bên ngoài và nói HTTP thuần với app nội bộ cho nhẹ. | Caddy giải mã HTTPS cho `wiki.laptc.cloud` trước khi gửi tới container. |
+| **Upstream / Backend** | Dịch vụ phía sau nhận lưu lượng chuyển tiếp từ Reverse Proxy. | Container `wiki_app:80` là upstream của `weng_caddy`. |
+| **Load Balancing** | Phân phối đều lưu lượng truy cập tới nhiều bản sao (instance) của ứng dụng để chịu tải cao. | Nginx chia tải cho 3 server API cùng lúc. |
+
+## 4. Container, Git & CI/CD
+
+| Thuật ngữ | Giải thích đơn giản | Ngữ cảnh thực tế |
+| :--- | :--- | :--- |
+| **Image** | Bản đóng gói bất biến (read-only) chứa sẵn code, runtime và thư viện để tạo container. | `nginx:1.27-alpine`, `node:24-alpine`. |
+| **Container** | Một thực thể đang chạy được tạo ra từ Image, bị cô lập về tiến trình, mạng và filesystem. | `docker ps` liệt kê các container đang chạy. |
+| **Volume / Bind Mount** | Cơ chế lưu trữ dữ liệu bền vững nằm ngoài vòng đời container để không mất data khi xóa container. | Mount dữ liệu PostgreSQL hoặc file cấu hình `Caddyfile`. |
+| **Multi-stage Build** | Kỹ thuật chia `Dockerfile` thành bước build và bước chạy để image cuối cực nhẹ và an toàn. | Build Astro bằng Node ở stage 1, chỉ copy thư mục `dist/` sang Nginx ở stage 2. |
+| **CI/CD** | Tự động hóa kiểm tra code (CI) và đóng gói/triển khai lên server (CD) mỗi khi push Git. | GitHub Actions tự build & kiểm tra lỗi PR. |
+| **IaC (Infrastructure as Code)** | Quản lý server, mạng, DNS bằng file cấu hình lưu trên Git thay vì bấm tay trên giao diện. | Ansible, Terraform. |
+| **Idempotency (Tính lũy đẳng)** | Chạy một thao tác 1 lần hay 10 lần đều cho đúng trạng thái cuối mong muốn, không sinh lỗi trùng lặp. | `mkdir -p`, Ansible playbook, Terraform apply. |
+
+## 5. Giám sát, Backup & Bảo mật
+
+| Thuật ngữ | Giải thích đơn giản | Ngữ cảnh thực tế |
+| :--- | :--- | :--- |
+| **Observability** | Khả năng hiểu tình trạng bên trong hệ thống qua 3 nguồn: **Logs** (nhật ký), **Metrics** (chỉ số) và **Traces**. | Xem `journalctl`, biểu đồ CPU/RAM trên Grafana. |
+| **Healthcheck** | Endpoint hoặc lệnh kiểm tra định kỳ xem dịch vụ có thực sự khỏe và phản hồi bình thường không. | `GET /healthz` trả về `200 OK`. |
+| **Downtime** | Khoảng thời gian hệ thống không phục vụ được người dùng. | Mục tiêu deploy tốt là **Zero-downtime** (reload không ngắt kết nối). |
+| **SSH Key Pair** | Cặp khóa mật mã gồm **Public Key** (đặt trên server) và **Private Key** (giữ bí mật trên máy bạn). | Thay thế mật khẩu truyền thống khi đăng nhập VPS. |
+| **Hardening** | Quá trình gia cố cấu hình mặc định của server để giảm bề mặt tấn công. | Tắt login `root` bằng mật khẩu, bật `ufw` và `fail2ban`. |
+| **Least Privilege** | Nguyên tắc chỉ cấp đúng quyền tối thiểu cần thiết cho user hoặc dịch vụ để hoàn thành việc. | Container chạy bằng user thường thay vì `root`. |
+
+---
+
+👉 **Bước tiếp theo**: Nếu bạn đã chuẩn bị máy Lab, hãy bắt đầu [Nhập môn Linux: Cấu trúc thư mục (FHS) & CLI cốt lõi](/linux/filesystem-and-cli/) hoặc chuyển sang [Quản lý User, Group & Phân quyền Linux](/linux/users-and-permissions/).

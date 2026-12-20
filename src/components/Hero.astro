@@ -1,0 +1,253 @@
+---
+import { Image } from 'astro:assets';
+import { LinkButton } from '@astrojs/starlight/components';
+import HeroTerminal from './HeroTerminal.astro';
+
+const { entry, locale } = Astro.locals.starlightRoute;
+const { data } = entry;
+const { title = data.title, tagline, image, actions = [] } = data.hero || {};
+const lang = locale === 'en' ? 'en' : 'vi';
+
+const imageAttrs = {
+	loading: 'eager' as const,
+	decoding: 'async' as const,
+	width: 400,
+	height: 400,
+	alt: image?.alt || '',
+};
+
+let darkImage: ImageMetadata | undefined;
+let lightImage: ImageMetadata | undefined;
+let rawHtml: string | undefined;
+if (image) {
+	if ('file' in image) {
+		darkImage = image.file;
+	} else if ('dark' in image) {
+		darkImage = image.dark;
+		lightImage = image.light;
+	} else {
+		rawHtml = image.html;
+	}
+}
+
+const hasCustomVisual = Boolean(darkImage || lightImage || rawHtml);
+---
+
+<div class="hero laptc-hero">
+	<div class="laptc-hero-visual">
+		{darkImage && (
+			<Image
+				src={darkImage}
+				fetchpriority={lightImage ? undefined : 'high'}
+				{...imageAttrs}
+				class:list={{ 'light:sl-hidden': Boolean(lightImage) }}
+			/>
+		)}
+		{lightImage && <Image src={lightImage} {...imageAttrs} class="dark:sl-hidden" />}
+		{rawHtml && <div class="hero-html sl-flex" set:html={rawHtml} />}
+		{!hasCustomVisual && <HeroTerminal lang={lang} />}
+	</div>
+
+	<div class="sl-flex stack">
+		<div class="sl-flex copy">
+			<div class="laptc-live-pill">
+				<span class="laptc-live-dot" aria-hidden="true"></span>
+				<span>wiki.laptc.cloud · Linux &amp; Systems Infra</span>
+			</div>
+			<h1 id="_top" data-page-title set:html={title} />
+			{tagline && <div class="tagline" set:html={tagline} />}
+		</div>
+		{actions.length > 0 && (
+			<div class="sl-flex actions">
+				{actions.map(
+					({
+						attrs: { class: className, ...attrs } = {},
+						icon,
+						link: href,
+						text,
+						variant,
+					}) => (
+						<LinkButton
+							{href}
+							{variant}
+							icon={icon?.name}
+							class:list={['laptc-hero-btn', className]}
+							{...attrs}
+						>
+							{text}
+							{icon?.html && <Fragment set:html={icon.html} />}
+						</LinkButton>
+					)
+				)}
+			</div>
+		)}
+	</div>
+</div>
+
+<style>
+	@layer starlight.core {
+		.laptc-hero {
+			display: grid;
+			grid-template-columns: 100%;
+			align-items: center;
+			gap: 2rem;
+			padding-block: clamp(1.5rem, 4vw, 3.25rem);
+		}
+
+		.laptc-hero-visual {
+			width: 100%;
+			order: 2;
+		}
+
+		.laptc-hero-visual > img,
+		.laptc-hero-visual > .hero-html {
+			object-fit: contain;
+			width: min(70%, 20rem);
+			height: auto;
+			margin-inline: auto;
+		}
+
+		.stack {
+			flex-direction: column;
+			gap: clamp(1.35rem, calc(1.35rem + 1vw), 1.85rem);
+			text-align: center;
+			order: 1;
+		}
+
+		.copy {
+			flex-direction: column;
+			gap: 0.95rem;
+			align-items: center;
+		}
+
+		.copy > * {
+			max-width: 52ch;
+		}
+
+		h1 {
+			font-size: clamp(var(--sl-text-3xl), calc(0.25rem + 4.4vw), 3.45rem);
+			line-height: 1.12;
+			font-weight: 700;
+			letter-spacing: -0.03em;
+			color: var(--sl-color-white);
+			background: linear-gradient(135deg, #f8fafc 20%, #67e8f9 65%, #34d399 100%);
+			-webkit-background-clip: text;
+			background-clip: text;
+			-webkit-text-fill-color: transparent;
+		}
+
+		:global(:root[data-theme='light']) h1 {
+			background: linear-gradient(135deg, #0f172a 20%, #0e7490 68%, #047857 100%);
+			-webkit-background-clip: text;
+			background-clip: text;
+			-webkit-text-fill-color: transparent;
+		}
+
+		.tagline {
+			font-size: clamp(var(--sl-text-base), calc(0.0625rem + 1.4vw), var(--sl-text-xl));
+			color: var(--sl-color-gray-2);
+			line-height: 1.6;
+		}
+
+		.actions {
+			gap: 0.9rem 1.25rem;
+			flex-wrap: wrap;
+			justify-content: center;
+		}
+
+		@media (min-width: 58rem) {
+			.laptc-hero {
+				grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+				gap: 2.5rem;
+				padding-block: clamp(2.5rem, 6vmin, 4.75rem);
+			}
+
+			.laptc-hero-visual {
+				order: 2;
+			}
+
+			.stack {
+				text-align: start;
+				order: 1;
+			}
+
+			.copy {
+				align-items: flex-start;
+			}
+
+			.actions {
+				justify-content: flex-start;
+			}
+		}
+	}
+
+	.laptc-live-pill {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.55rem;
+		padding: 0.36rem 0.9rem;
+		border-radius: 9999px;
+		font-family: var(--sl-font-mono);
+		font-size: 0.78rem;
+		font-weight: 600;
+		color: var(--laptc-cyan-text);
+		background: var(--laptc-cyan-bg);
+		border: 1px solid var(--laptc-cyan-border);
+		overflow: hidden;
+	}
+
+	.laptc-live-pill::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			110deg,
+			transparent 20%,
+			rgba(255, 255, 255, 0.22) 50%,
+			transparent 80%
+		);
+		transform: translateX(-120%);
+		animation: laptc-pill-shimmer 5s ease-in-out infinite;
+		pointer-events: none;
+	}
+
+	.laptc-live-dot {
+		width: 0.52rem;
+		height: 0.52rem;
+		border-radius: 9999px;
+		background: var(--laptc-emerald);
+		box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+		animation: laptc-live-pulse 2.2s ease-out infinite;
+		flex-shrink: 0;
+	}
+
+	@keyframes laptc-live-pulse {
+		0% {
+			box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+		}
+		70% {
+			box-shadow: 0 0 0 7px rgba(16, 185, 129, 0);
+		}
+		100% {
+			box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+		}
+	}
+
+	@keyframes laptc-pill-shimmer {
+		0%,
+		65% {
+			transform: translateX(-120%);
+		}
+		100% {
+			transform: translateX(120%);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.laptc-live-dot,
+		.laptc-live-pill::after {
+			animation: none;
+		}
+	}
+</style>

@@ -1,0 +1,159 @@
+---
+const { locale } = Astro.locals.starlightRoute;
+const lang = locale === 'en' ? 'en' : 'vi';
+
+const labels = {
+	vi: {
+		toLight: 'Chuyển sang giao diện sáng',
+		toDark: 'Chuyển sang giao diện tối',
+		title: 'Đổi giao diện Sáng / Tối',
+	},
+	en: {
+		toLight: 'Switch to light theme',
+		toDark: 'Switch to dark theme',
+		title: 'Toggle light / dark theme',
+	},
+}[lang];
+---
+
+<starlight-theme-select>
+	<button
+		type="button"
+		class="laptc-theme-btn"
+		aria-label={labels.toLight}
+		aria-pressed="true"
+		title={labels.title}
+		data-label-light={labels.toLight}
+		data-label-dark={labels.toDark}
+	>
+		<svg
+			class="icon-moon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.8"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+		</svg>
+		<svg
+			class="icon-sun"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.8"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="4"></circle>
+			<path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path>
+		</svg>
+	</button>
+</starlight-theme-select>
+
+<script>
+	type Theme = 'dark' | 'light';
+	const storageKey = 'starlight-theme';
+
+	function getActiveTheme(): Theme {
+		return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+	}
+
+	function syncButtons(theme: Theme): void {
+		const isDark = theme === 'dark';
+		document.querySelectorAll<HTMLButtonElement>('.laptc-theme-btn').forEach((btn) => {
+			btn.setAttribute('aria-pressed', String(isDark));
+			const nextLabel = isDark ? btn.dataset.labelLight : btn.dataset.labelDark;
+			if (nextLabel) btn.setAttribute('aria-label', nextLabel);
+		});
+	}
+
+	function applyTheme(theme: Theme): void {
+		document.documentElement.dataset.theme = theme;
+		try {
+			localStorage.setItem(storageKey, theme);
+		} catch {
+			// Ignore storage errors
+		}
+		const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+		if (metaTheme) {
+			metaTheme.content = theme === 'light' ? '#f8fafc' : '#0b1120';
+		}
+		syncButtons(theme);
+	}
+
+	class LaptcThemeToggle extends HTMLElement {
+		constructor() {
+			super();
+			syncButtons(getActiveTheme());
+			this.querySelector('button')?.addEventListener('click', () => {
+				const nextTheme: Theme = getActiveTheme() === 'dark' ? 'light' : 'dark';
+				applyTheme(nextTheme);
+			});
+		}
+	}
+
+	if (!customElements.get('starlight-theme-select')) {
+		customElements.define('starlight-theme-select', LaptcThemeToggle);
+	}
+</script>
+
+<style>
+	starlight-theme-select {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.laptc-theme-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 36px;
+		height: 36px;
+		padding: 0;
+		border: 1px solid var(--laptc-border-strong);
+		border-radius: 7px;
+		background: var(--laptc-surface);
+		color: var(--sl-color-gray-2);
+		cursor: pointer;
+		transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+	}
+
+	.laptc-theme-btn:hover {
+		border-color: var(--sl-color-accent);
+		color: var(--sl-color-accent-high);
+		background: var(--laptc-surface-elevated);
+	}
+
+	.laptc-theme-btn svg {
+		width: 17px;
+		height: 17px;
+		pointer-events: none;
+	}
+
+	/* Dark mode (default): show Sun icon to switch to light */
+	.laptc-theme-btn .icon-sun {
+		display: block;
+	}
+	.laptc-theme-btn .icon-moon {
+		display: none;
+	}
+
+	/* Light mode: show Moon icon to switch to dark */
+	:global(:root[data-theme='light']) .laptc-theme-btn .icon-sun {
+		display: none;
+	}
+	:global(:root[data-theme='light']) .laptc-theme-btn .icon-moon {
+		display: block;
+	}
+
+	@media (max-width: 640px) {
+		.laptc-theme-btn {
+			width: 34px;
+			height: 34px;
+		}
+	}
+</style>

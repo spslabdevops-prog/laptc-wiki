@@ -1,0 +1,153 @@
+---
+title: "Docker cơ bản & Viết Multi-stage Dockerfile"
+description: Hiểu sự khác nhau giữa VM và Container, vòng đời Image/Container và cách viết Multi-stage Dockerfile gọn nhẹ, bảo mật.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="25 phút"
+  prerequisites={["Cấu trúc thư mục & CLI cốt lõi", "Nginx, Caddy, Reverse Proxy & HTTPS/TLS"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Chắc hẳn bạn từng nghe câu kinh điển: *"Trên máy tôi chạy bình thường mà lên server lại lỗi!"*. Sự khác biệt về phiên bản Node.js, Python, thư viện hệ thống hay biến môi trường khiến việc cài đặt thủ công trực tiếp lên VPS rất dễ xung đột khi chạy nhiều dự án cùng lúc.
+
+**Docker** giải quyết triệt để vấn đề này bằng cách đóng gói ứng dụng cùng toàn bộ thư viện phụ thuộc vào một **Container** chuẩn hóa — chạy giống hệt nhau từ laptop của bạn đến VPS production.
+
+## 2. Khái niệm cốt lõi
+
+### Virtual Machine (VM) vs Container
+
+- **Virtual Machine (Máy ảo)**: Giả lập cả phần cứng và chạy một hệ điều hành (*Guest OS*) đầy đủ bên trong -> nặng vài GB, khởi động mất hàng chục giây đến vài phút.
+- **Container**: Chia sẻ chung **Linux Kernel** của máy chủ host, chỉ cô lập tiến trình, filesystem và mạng -> nhẹ vài chục MB, khởi động trong chưa tới 1 giây.
+
+```mermaid
+flowchart TB
+    subgraph VM["Máy ảo truyền thống (VM)"]
+        V_APP["App + Libraries"] --> V_OS["Guest OS đầy đủ (Ubuntu riêng)"]
+        V_OS --> V_HYP["Hypervisor"]
+        V_HYP --> V_HOST["Host OS & Phần cứng"]
+    end
+
+    subgraph CTR["Docker Container"]
+        C_APP1["App A (Container 1)"] --> C_ENG["Docker Engine"]
+        C_APP2["App B (Container 2)"] --> C_ENG
+        C_ENG --> C_HOST["Host Linux Kernel & Phần cứng"]
+    end
+```
+
+### Image vs Container
+
+- **Image**: Bản mẫu chỉ đọc (*read-only template*), được build từ file `Dockerfile`. Giống như một file cài đặt hoặc lớp (Class) trong lập trình.
+- **Container**: Thực thể đang chạy được tạo ra từ Image (giống như Object được khởi tạo từ Class). Bạn có thể tạo nhiều container từ cùng một image.
+
+### Multi-stage Build là gì?
+
+Khi build một web app (Node.js/React/Astro hoặc Go), bạn cần bộ công cụ build (`node`, `npm`, `devDependencies`) rất nặng (~500 MB–1 GB). Nhưng khi chạy thực tế, trang web tĩnh chỉ cần **Nginx (~45 MB)**! **Multi-stage Build** cho phép dùng Stage 1 để build, rồi chỉ copy thư mục kết quả `dist/` sang Stage 2 cực nhỏ gọn.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Các lệnh vòng đời Container cơ bản
+
+```bash
+# 1. Tải và chạy nhanh container Nginx ở chế độ nền (-d)
+# Lưu ý: bind 127.0.0.1:8081:80 để chỉ mở nội bộ trên máy lab
+docker run -d --name demo-web -p 127.0.0.1:8081:80 nginx:1.27-alpine
+
+# 2. Xem danh sách container đang chạy
+docker ps
+
+# 3. Kiểm tra web trả về
+curl -I http://127.0.0.1:8081
+
+# 4. Xem log của container và thử vào shell bên trong
+docker logs --tail 10 demo-web
+docker exec -it demo-web sh
+
+# 5. Dừng và xóa container khi xong việc
+docker stop demo-web && docker rm demo-web
+```
+
+Giải thích tham số:
+- `-d` (*detached*): Chạy ngầm không khóa terminal.
+- `--name demo-web`: Đặt tên dễ nhớ thay vì tên ngẫu nhiên.
+- `-p 127.0.0.1:8081:80`: Ánh xạ cổng `8081` trên máy host vào cổng `80` bên trong container.
+
+### Bước 2: Viết Multi-stage `Dockerfile` chuẩn production
+
+Ví dụ một `Dockerfile` tối ưu cho dự án frontend/docs dùng Node build ra static files rồi phục vụ bằng Nginx:
+
+```dockerfile
+# Stage 1: Build ứng dụng
+FROM node:24-alpine AS builder
+WORKDIR /app
+
+# Copy package files trước để tận dụng Docker layer cache
+COPY package.json package-lock.json ./
+RUN npm ci
+
+# Copy phần source còn lại và build
+COPY . .
+RUN npm run build
+
+# Stage 2: Runtime gọn nhẹ chỉ chứa Nginx + file tĩnh
+FROM nginx:1.27-alpine AS runtime
+COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+EXPOSE 80
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1/healthz || exit 1
+```
+
+Đi kèm bắt buộc phải có file `.dockerignore` để không copy `node_modules` hay `.git` nặng nề vào Docker context:
+
+```text
+node_modules
+dist
+.git
+.env
+.DS_Store
+```
+
+Build image và kiểm tra dung lượng:
+
+```bash
+docker build -t my-site:v1 .
+docker images my-site:v1
+```
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Quên tạo `.dockerignore`**: Docker gửi cả `node_modules` hàng trăm MB vào bước `COPY . .`, làm build chậm và có nguy cơ lộ file `.env` bên trong image.
+- **Đặt `COPY . .` trước `RUN npm ci`**: Mỗi lần bạn sửa dù chỉ 1 chữ trong code, Docker mất toàn bộ cache của bước `npm ci` và phải tải lại toàn bộ thư viện từ đầu. Luôn copy `package*.json` và cài thư viện **trước** khi copy mã nguồn.
+- **Dùng tag `:latest` bừa bãi trong `FROM`**: Ví dụ `FROM node:latest` có thể đột ngột nhảy phiên bản chính làm gãy build. Hãy ghim phiên bản rõ ràng như `node:24-alpine` hoặc `nginx:1.27-alpine`.
+- **Quên dọn dẹp image rác**: Sau nhiều lần build, ổ đĩa VPS sẽ bị đầy bởi các layer `<none>`. Định kỳ kiểm tra bằng `docker system df` và dọn bằng `docker image prune -f`.
+
+<Aside type="tip" title="Mẹo kiểm tra dung lượng Docker">
+Lệnh <code>docker system df</code> giúp bạn nhìn thấy ngay Images, Containers và Build Cache đang chiếm bao nhiêu GB trên VPS.
+</Aside>
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Docker đóng gói ứng dụng gọn gàng, chạy nhất quán mọi nơi, và **Multi-stage Build** giúp image production giảm kích thước gấp nhiều lần đồng thời loại bỏ công cụ build dư thừa.
+
+<LabChecklist
+  id="docker-basics-and-dockerfile"
+  title="Checklist thực hành Docker cơ bản"
+  lang="vi"
+  items={[
+    "Phân biệt được Virtual Machine vs Container và Image vs Container",
+    "Chạy được container với docker run -d -p 127.0.0.1:8081:80 và kiểm tra bằng docker ps, docker logs",
+    "Hiểu lý do phải tách COPY package*.json + npm ci lên trước COPY . . trong Dockerfile",
+    "Biết tác dụng của .dockerignore và Multi-stage Build"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: [Docker Compose, Volumes & Container Networking](/docker/docker-compose-and-networking/)

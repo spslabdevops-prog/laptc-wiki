@@ -1,0 +1,66 @@
+---
+title: Mini-Labs thực hành & Case Study
+description: Các bài thực hành từng bước gắn với tình huống vận hành thực tế và phân tích kiến trúc wiki.laptc.cloud.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Học nhanh nhất khi tự tay dựng, kiểm chứng `/healthz`, đọc log và phân tích một hệ thống đang chạy thật.
+
+<CardGrid>
+  <LinkCard
+    title="Lab 01: Đóng gói & chạy Website tĩnh bằng Nginx + Docker"
+    description="Thực hành 15 phút từ file HTML đơn giản tới Dockerfile, nginx.conf, docker-compose.yml và kiểm tra healthcheck."
+    href="/labs/deploy-static-site-docker/"
+  />
+  <LinkCard
+    title="Lab 02 (Case Study): Kiến trúc vận hành wiki.laptc.cloud"
+    description="Phân tích chi tiết hạ tầng đang phục vụ trang wiki này: Astro Starlight, Multi-stage Docker, Nginx và Caddy HTTPS."
+    href="/labs/case-study-wiki-laptc-cloud/"
+  />
+  <LinkCard
+    title="Lab 03 (Case Study): Triển khai templates.laptc.cloud"
+    description="Triển khai full-stack thực tế: Next.js 16 standalone non-root, PostgreSQL 16 cô lập mạng nội bộ, Drizzle migration và Caddy 2."
+    href="/labs/case-study-templates-laptc-cloud/"
+  />
+  <LinkCard
+    title="Lab 04 (Case Study): Xử lý 503 PHP-FPM OOM-Killer & Swap"
+    description="Điều tra OOM-Killer trên VPS 5.8 GiB 0 B Swap, công thức tính pm.max_children=40, bổ sung Swap 2 GiB và systemd auto-restart."
+    href="/labs/case-study-php-fpm-503-oom-kill/"
+  />
+  <LinkCard
+    title="Lab 05 (Case Study): Cứu hộ WordPress 500 (wp-config rỗng & Theme)"
+    description="Truy vết sự cố wp-config.php 0 byte lúc deactivate-multi, fatal error lệch Child Theme và phục hồi chính xác 44 plugin bằng WP-CLI."
+    href="/labs/case-study-wp-config-500-theme-mismatch/"
+  />
+  <LinkCard
+    title="Lab 06 (Case Study): Pháp chứng Mã độc Node.js (_LILITH_VITE_V3) & RCE Vite"
+    description="Điều tra chỉ đọc cơ chế tái nhiễm qua NODE_OPTIONS, lỗ hổng RCE quyền root do mở Vite Dev Server trên production và webshell PHP thứ cấp."
+    href="/labs/case-study-nodejs-vite-dev-rce-lilith-v3/"
+  />
+  <LinkCard
+    title="Lab 07 (Case Study): Xử lý PHP 500 PDO Access Denied & 404 BASE_URL"
+    description="Khắc phục 2 giai đoạn khi đưa PHP thuần lên cPanel/LiteSpeed: lỗi MySQL PDOException (1045) và 17/17 ảnh/CSS 404 do còn BASE_URL localhost."
+    href="/labs/case-study-php-pdo-500-baseurl-404/"
+  />
+  <LinkCard
+    title="Lab 08 (Case Study): Quá tải VPS & OOM-Kill do Scan IP trần Apache"
+    description="Khoanh vùng lỗi 503/504 trên 6/7 website do hở Default VirtualHost :443 và redirect :80, khóa catch-all 403 và chặn scanner bằng UFW."
+    href="/labs/case-study-apache-default-vhost-404-oom/"
+  />
+  <LinkCard
+    title="Lab 09 (Case Study): Rà soát Webshell WP, Lỗi PharData & Gia cố .htaccess"
+    description="Quét 14.071 file WordPress 7.2, xác minh false positive wordfence-vi.l10n.php, vượt lỗi PharData 100 ký tự bằng GNU tar và khóa file backup công khai."
+    href="/labs/case-study-wp-malware-audit-phardata-hardening/"
+  />
+  <LinkCard
+    title="Lab 10 (Case Study): WP Trắng trang (index.php 0B) & Webshell alzamir.php"
+    description="Truy vết SSL log vụ plugin Filester tải webshell alzamir.php không xác thực bị IP ngoài ghi rỗng index.php; cô lập hiện vật và khôi phục WP 7.2."
+    href="/labs/case-study-wp-zero-byte-index-alzamir-webshell/"
+  />
+  <LinkCard
+    title="Lab 11 (Case Study): Kiến trúc Observability Prometheus, Grafana & Watchdog Exporter"
+    description="Dựng cụm giám sát dưới 700 MB RAM (Node Exporter, cAdvisor tối ưu, Prometheus 15d, Alertmanager Telegram, Grafana SSH Tunnel) kết hợp Custom Exporter /metrics."
+    href="/labs/case-study-observability-prometheus-grafana/"
+  />
+</CardGrid>

@@ -1,0 +1,66 @@
+---
+title: Hands-on Mini-Labs & Case Studies
+description: Step-by-step infrastructure labs and real-world production architecture case studies from laptc.cloud.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+The fastest way to learn infrastructure is to deploy real services, verify `/healthz` or `/api/health`, inspect logs, and study production architectures.
+
+<CardGrid>
+  <LinkCard
+    title="Lab 01: Static Site with Nginx & Docker"
+    description="15-minute hands-on lab from a plain HTML file to Dockerfile, nginx.conf, docker-compose.yml, and healthcheck."
+    href="/en/labs/deploy-static-site-docker/"
+  />
+  <LinkCard
+    title="Lab 02 (Case Study): wiki.laptc.cloud Architecture"
+    description="Deep dive into the static infrastructure powering this wiki: Astro Starlight, Multi-stage Docker, Nginx, and Caddy HTTPS."
+    href="/en/labs/case-study-wiki-laptc-cloud/"
+  />
+  <LinkCard
+    title="Lab 03 (Case Study): Deploying templates.laptc.cloud"
+    description="Full-stack production setup: Next.js 16 standalone non-root container, isolated PostgreSQL 16, Drizzle migrations, and Caddy 2."
+    href="/en/labs/case-study-templates-laptc-cloud/"
+  />
+  <LinkCard
+    title="Lab 04 (Case Study): PHP-FPM 503 OOM-Killer Recovery"
+    description="OOM-Killer root-cause forensics on a 5.8 GiB 0-Swap VPS, right-sizing pm.max_children=40, adding 2 GiB Swap, and systemd auto-restart."
+    href="/en/labs/case-study-php-fpm-503-oom-kill/"
+  />
+  <LinkCard
+    title="Lab 05 (Case Study): WordPress 500 (0-Byte wp-config & Theme)"
+    description="Forensics of a 0-byte wp-config.php after deactivate-multi, secondary Child Theme fatal error, and deterministic 44-plugin WP-CLI recovery."
+    href="/en/labs/case-study-wp-config-500-theme-mismatch/"
+  />
+  <LinkCard
+    title="Lab 06 (Case Study): Node.js Malware (_LILITH_VITE_V3) & Vite Dev RCE"
+    description="Read-only forensics of NODE_OPTIONS re-infection, root RCE via production Vite Dev Server, and secondary PHP webshell intrusion."
+    href="/en/labs/case-study-nodejs-vite-dev-rce-lilith-v3/"
+  />
+  <LinkCard
+    title="Lab 07 (Case Study): PHP 500 PDO Access Denied & 404 BASE_URL"
+    description="Two-stage vanilla PHP cPanel/LiteSpeed fix: MySQL PDOException (1045) and 17/17 static assets 404 from a leftover localhost BASE_URL."
+    href="/en/labs/case-study-php-pdo-500-baseurl-404/"
+  />
+  <LinkCard
+    title="Lab 08 (Case Study): Apache Default VirtualHost 404 Scan & OOM-Kill"
+    description="Stopping cascading 503/504 and OOM-kills across 6 of 7 sites by enforcing a 403 catch-all on :80/:443 and top-priority UFW scanner blocks."
+    href="/en/labs/case-study-apache-default-vhost-404-oom/"
+  />
+  <LinkCard
+    title="Lab 09 (Case Study): WordPress Malware Audit, PharData Bug & Hardening"
+    description="Auditing 14,071 WordPress 7.2 files, disproving a wordfence-vi.l10n.php false positive, bypassing PharData 100-char truncation via GNU tar, and locking public backups."
+    href="/en/labs/case-study-wp-malware-audit-phardata-hardening/"
+  />
+  <LinkCard
+    title="Lab 10 (Case Study): WordPress 0-Byte index.php & alzamir.php Webshell"
+    description="Tracing an unauthenticated alzamir.php webshell uploaded via Filester that blanked index.php to 0 bytes, quarantining artifacts, and restoring WP 7.2."
+    href="/en/labs/case-study-wp-zero-byte-index-alzamir-webshell/"
+  />
+  <LinkCard
+    title="Lab 11 (Case Study): Observability with Prometheus, Grafana & Watchdog Exporter"
+    description="Sub-700 MB RAM monitoring stack (Node Exporter, trimmed cAdvisor, 15d Prometheus, Telegram Alertmanager, SSH-tunneled Grafana) with custom /metrics."
+    href="/en/labs/case-study-observability-prometheus-grafana/"
+  />
+</CardGrid>

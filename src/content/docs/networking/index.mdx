@@ -1,0 +1,26 @@
+---
+title: 02. Mạng máy tính thực chiến (Networking)
+description: Làm chủ IP, Subnet/CIDR, DNS, HTTP/HTTPS, SSH Key và tường lửa ufw cho quản trị hệ thống.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Module này giúp bạn hiểu rõ cách dữ liệu đi từ trình duyệt tới máy chủ Linux và cách tự chẩn đoán khi kết nối mạng gặp trục trặc.
+
+<CardGrid>
+  <LinkCard
+    title="IP, Subnet (CIDR), Port & Cách DNS hoạt động"
+    description="Phân biệt IP Public/Private/127.0.0.1, đọc CIDR (/24, /32), hiểu Port dịch vụ và dùng dig, ss, curl."
+    href="/networking/ip-subnet-dns/"
+  />
+  <LinkCard
+    title="SSH Key, SSH Config & Tường lửa ufw"
+    description="Tạo khóa Ed25519, cấu hình ~/.ssh/config, SSH Tunneling (ssh -L) và mở cổng tường lửa an toàn."
+    href="/networking/ssh-and-firewall/"
+  />
+</CardGrid>
+
+## Chủ đề liên quan
+
+- Cần tra cứu lệnh nhanh? Xem [Cheatsheet: Linux CLI, Systemd & Networking](/cheatsheets/linux-and-networking/).
+- Sẵn sàng đưa app ra domain thật? Chuyển tiếp sang [03. Web Server & Reverse Proxy](/web-server/).

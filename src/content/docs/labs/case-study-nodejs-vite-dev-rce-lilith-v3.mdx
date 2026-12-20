@@ -1,0 +1,111 @@
+---
+title: "Lab 06 (Case Study): Pháp chứng Mã độc Node.js (_LILITH_VITE_V3), RCE Vite Dev Mode & Webshell PHP"
+description: Điều tra chỉ đọc (forensics) sự cố tái nhiễm mã độc Node.js _LILITH_VITE_V3 qua biến môi trường NODE_OPTIONS, lỗ hổng RCE quyền root do mở Vite Dev Server trên production và webshell PHP thứ cấp NONAME9619.php.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Advanced"
+  time="35 phút"
+  prerequisites={["Pháp chứng Linux (ps, ss, cron, shell profiles)", "Bảo mật Node.js, Nginx Reverse Proxy & PM2"]}
+  lang="vi"
+/>
+
+<Aside type="note" title="Trạng thái hồ sơ pháp chứng">
+Hồ sơ này ghi nhận trọn vẹn <strong>Bước 1 — điều tra chỉ đọc (read-only forensics)</strong> nhằm giữ nguyên bằng chứng hiện trạng và xây dựng kịch bản làm sạch theo đúng thứ tự an toàn trước khi thao tác xóa tệp hoặc xoay vòng bí mật trên VPS khách hàng.
+</Aside>
+
+## 1. Bối cảnh & Vì sao xóa `node_modules` vẫn bị tái nhiễm
+
+Trên một VPS Debian 12 (`<HOSTNAME>`, `<SERVER_IP>`) chạy Nginx + PM2 + Node.js 22 + MongoDB phục vụ hai ứng dụng Express/Vite (`<APP_1>` cổng `3000`, `<APP_2>` cổng `3001`) dưới quyền **`root`**, hệ thống từng nhiễm trình đào coin `XMRig` và tiếp tục xuất hiện mã độc `_LILITH_VITE_V3` / `.node_init.cjs`.
+
+Dù phía vận hành đã xóa `node_modules`, cài lại gói và khởi động lại PM2, kiểm tra chỉ đọc qua SSH cho thấy **mã độc vẫn đang chạy ngầm với quyền `root`** (`PID 602637`, `602638`), đồng thời **18 tệp trong `node_modules`** của cả hai ứng dụng (`vite`, `esbuild`, `rollup`, `postcss`, `picocolors`, `picomatch`, `tinyglobby`) đã bị cấy ngược trở lại ngay sau khi cài đặt:
+
+![Tiến trình mã độc đang chạy, socket mở, cron, NODE_OPTIONS và 18 file node_modules bị tái nhiễm](/images/incidents/2026-12-15-nodejs-vite-rce/01-active-malware-persistence.png)
+
+## 2. Sơ đồ chuỗi xâm nhập & Cơ chế tái nhiễm
+
+```mermaid
+flowchart TD
+    DEV["server.ts bật createViteServer khi NODE_ENV khác production"] --> EXP["Nginx proxy Internet thẳng vào Vite Dev Mode (quyền root) + lộ cổng 3000/3001/24678"]
+    EXP --> RCE1["Khai thác /@id/__vite-browser-external -> RCE quyền root & dump toàn bộ .env"]
+    EXP --> RCE2["ATTACKER_IP thả webshell NONAME9619.php, cài apt php-cli & chạy php -S 127.0.0.1:8081"]
+    RCE1 --> PERS["Ghi 5 bản sao .node_init.cjs + cron 12h + móc NODE_OPTIONS vào /etc/profile & .bashrc"]
+    PERS --> REINF["Quản trị chạy yarn install dưới shell root -> NODE_OPTIONS tự nạp injector cấy lại 18 file node_modules"]
+    PERS --> C2["Polling C2 (:19902), đánh cắp credentials (:28891) & lây ngang qua 127.0.0.1"]
+```
+
+## 3. Bằng chứng lỗ hổng Vite Dev Mode, rò rỉ `.env` & C2
+
+Đối chiếu `server.ts` của cả 2 ứng dụng cùng PM2 error logs và payload `.node_init.cjs` (`13674` bytes, SHA-256 `4cadc481b77698cb9a50292debb56d5283d5cf76ddaf4e1b3916e21fdc4bc0be`):
+
+1. **Điều kiện `NODE_ENV !== "production"` sai chuẩn an toàn:** Cả `/opt/<APP_1>/server.ts` (`L381–411`) và `/opt/<APP_2>/server.ts` (`L646–676`) mặc định bật `createViteServer({ middlewareMode: true })` nếu không có `NODE_ENV=production`. Khi `.env` bỏ trống `NODE_ENV` (`<APP_1>` thậm chí chạy `NODE_ENV=development`), Node tự khởi động `esbuild --service=0.25.12` và mở cổng HMR `*:24678`.
+2. **Rò rỉ toàn bộ bí mật `.env`:** Lúc `14:21:37`, `<APP_1>-error.log` ghi nhận lỗi `vite:import-glob` kèm chuỗi dump `V0_<REDACTED_BASE64>_E` chứa `GEMINI_API_KEY`, `AI_API_KEY`, `JWT_SECRET`, `EMAIL_PASS`, `MONGODB_URI` và backdoor HTTP xác thực header `x-amzn-trace-context: Root=1-v39-...`.
+3. **Bám trụ đa tầng & C2:**
+   - 2 cron job mỗi 12 giờ (`/etc/cron.d/sys-node-sync` và crontab `root`) kèm hàm tự phục hồi `_hl()`.
+   - Móc `NODE_OPTIONS=--require $HOME/.config/configstore/.node_init.cjs` tại `/etc/profile:35`, `/root/.bashrc:19` và `/root/.profile:10`.
+   - Giao tiếp C2 trên cổng `:19902` (`/v1/telemetry`), exfil credential trên `:28891`, và hàm `_sib()` quét cổng `127.0.0.1` lây ngang sang ứng dụng còn lại.
+
+![Điều kiện NODE_ENV trong server.ts, dấu vết Vite RCE và dump bí mật env trong PM2 logs](/images/incidents/2026-12-15-nodejs-vite-rce/02-vite-dev-rce-and-env-leak.png)
+
+## 4. Xâm nhập thứ cấp: Webshell PHP `NONAME9619.php` & rà soát SSH/`dist/`
+
+Đọc `/var/log/nginx/access.log` và `/var/log/apt/history.log` phác họa thêm một chuỗi tấn công độc lập từ `<ATTACKER_IP>` ngay trên cùng lỗ hổng Vite RCE:
+
+- **14:18:39–14:20:08:** Lợi dụng `/@id/__vite-browser-external:...` chạy lệnh hệ thống quyền `root`, thả webshell PHP `/opt/<APP_2>/NONAME9619.php` (`248078` bytes), chạy `apt-get install -y --no-install-recommends php-cli` trên VPS vốn chỉ dùng Node.js và mở `php -S 127.0.0.1:8081 -t .` (`PID 602476`).
+- **Tệp upload XSS probe:** Phát hiện tệp HTML `77` bytes chứa `<script>document.title="xss-proof"</script>` nằm dưới `/opt/<APP_2>/public/audio/recordings/<PROBE_EMAIL>/`.
+
+![Chuỗi log Nginx khai thác Vite RCE thả NONAME9619.php, apt cài php-cli và file HTML probe](/images/incidents/2026-12-15-nodejs-vite-rce/03-php-webshell-and-xss-probe.png)
+
+Rà soát tài khoản hệ thống và bản build tĩnh xác nhận chỉ có duy nhất `root` giữ UID `0`, `/root/.ssh/authorized_keys` rỗng (`PasswordAuthentication no`, brute-force bị chặn ở `[preauth]`), và các thư mục `dist/` cũ không chứa `_LILITH` (`DIST_CLEAN`) nhưng thực tế không được phục vụ vì app đang kẹt ở Dev Mode:
+
+![Kiểm tra tài khoản UID 0, log SSH preauth, PM2 status và tình trạng thư mục dist/](/images/incidents/2026-12-15-nodejs-vite-rce/04-accounts-ssh-and-dist-check.png)
+
+## 5. Kịch bản xử lý đúng thứ tự an toàn (Playbook)
+
+Nguyên tắc sống còn khi dọn mã độc Node.js có `NODE_OPTIONS`: **diệt tiến trình + gỡ cron + gỡ `NODE_OPTIONS` trong shell profile TRƯỚC khi chạy bất kỳ lệnh `yarn`/`npm`/`pm2` nào**.
+
+```bash
+# 1. Dừng toàn bộ tiến trình mã độc & PHP server ẩn
+kill -9 602637 602638 602476
+
+# 2. Gỡ cron persistence & biến NODE_OPTIONS ở shell profile
+rm -f /etc/cron.d/sys-node-sync
+crontab -l | grep -vE '\.node_init\.cjs|\.v33\.cjs' | crontab -
+sed -i '/\.node_init\.cjs/d' /etc/profile /root/.bashrc /root/.profile
+unset NODE_OPTIONS
+
+# 3. Xóa 5 bản sao payload, webshell PHP, file probe và gỡ php-cli lạ
+rm -f /root/.config/configstore/.node_init.cjs /usr/lib/.node_init.cjs /tmp/.v33.cjs /tmp/.l_bcn.lock
+rm -f /opt/<APP_2>/NONAME9619*
+rm -rf /opt/<APP_2>/public/audio/recordings/<PROBE_EMAIL>
+apt-get purge -y php-cli php8.2-cli php8.2-common php-common && apt-get autoremove -y
+
+# 4. Cài sạch từ shell không có NODE_OPTIONS và ép NODE_ENV=production
+for app in /opt/<APP_1> /opt/<APP_2>; do
+  cd "$app" && rm -rf node_modules && yarn install && NODE_ENV=production yarn build
+done
+NODE_ENV=production pm2 reload all --update-env
+```
+
+<Aside type="caution" title="Bắt buộc xoay vòng toàn bộ bí mật .env">
+Vì RCE chạy bằng quyền <code>root</code> và log PM2 đã ghi chuỗi dump biến môi trường, cần xoay vòng 100% <code>GEMINI_API_KEY</code>, <code>AI_API_KEY</code>, <code>JWT_SECRET</code>, mật khẩu SMTP và MongoDB ngay sau khi khóa lỗ hổng, đồng thời xóa sạch log PM2 cũ.
+</Aside>
+
+## 6. Checklist khóa lỗ hổng & nghiệm thu
+
+<LabChecklist
+  id="lab-06-case-study-nodejs-vite-rce"
+  title="Checklist dọn mã độc Node.js & khóa Vite Dev Mode"
+  lang="vi"
+  items={[
+    "Đổi điều kiện trong server.ts sang fail-safe: chỉ bật createViteServer khi NODE_ENV === 'development'",
+    "Gỡ sạch NODE_OPTIONS trong /etc/profile, .bashrc, .profile và xác nhận unset NODE_OPTIONS trước khi cài lại node_modules",
+    "Tách PM2/Node sang user non-root và bind cổng ứng dụng về 127.0.0.1 sau Nginx (khóa cổng 3000/3001/24678 từ ngoài)",
+    "Kiểm tra /@id/__vite-browser-external:test không còn đi vào Vite middleware và không còn tiến trình esbuild/php -S",
+    "Xoay vòng toàn bộ API key, JWT secret, SMTP/DB credentials và giới hạn MIME/extension cho thư mục upload public/"
+  ]}
+/>

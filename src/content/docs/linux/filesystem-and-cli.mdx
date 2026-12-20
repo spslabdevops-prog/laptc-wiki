@@ -1,0 +1,177 @@
+---
+title: "Nhập môn Linux: Cấu trúc thư mục (FHS) & CLI cốt lõi"
+description: Hiểu cách Linux tổ chức toàn bộ tệp tin dưới một thư mục gốc duy nhất (/) và thành thạo các lệnh điều hướng, đọc log, tìm kiếm file hàng ngày.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 phút"
+  prerequisites={["Đã có môi trường Lab Ubuntu hoạt động"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Khi mới chuyển từ Windows sang Linux, câu hỏi đầu tiên hầu như ai cũng gặp là: *"Ổ `C:\`, `D:\` đâu mất rồi? Tôi cài Nginx xong thì file cấu hình nó nằm ở đâu, file log lỗi nó ghi vào đâu?"*
+
+Trên server thực tế không có giao diện chuột để bấm mở từng thư mục. Mọi thao tác kiểm tra cấu hình, xem log sự cố hay dọn ổ đĩa bị đầy đều diễn ra thông qua cây thư mục chuẩn **FHS (Filesystem Hierarchy Standard)** và giao diện dòng lệnh (**CLI**).
+
+## 2. Khái niệm cốt lõi
+
+### Mọi thứ đều bắt nguồn từ gốc `/` (Root)
+
+Khác với Windows chia nhiều cây thư mục theo ký tự ổ đĩa (`C:\`, `D:\`), Linux tổ chức toàn bộ hệ thống thành **một cây thư mục duy nhất** bắt đầu từ `/` (đọc là *root*). Kể cả USB, ổ cứng thứ hai hay thiết bị phần cứng cũng được gắn (*mount*) vào một thư mục con nào đó dưới `/`.
+
+```mermaid
+flowchart TD
+    ROOT["/ (Thư mục gốc - Root)"]
+    ROOT --> ETC["/etc (File cấu hình hệ thống & dịch vụ)"]
+    ROOT --> VAR["/var (Dữ liệu thay đổi: logs, cache, web)"]
+    ROOT --> HOME["/home (Thư mục riêng của từng user)"]
+    ROOT --> USR["/usr (Chương trình & thư viện đã cài)"]
+    ROOT --> TMP["/tmp (File tạm, thường mất khi reboot)"]
+    ROOT --> PROC["/proc (Thông tin ảo về CPU, RAM, tiến trình)"]
+    VAR --> LOG["/var/log (Nơi chứa log hệ thống & app)"]
+```
+
+### Bản đồ thư mục SysAdmin hay vào nhất
+
+| Đường dẫn | Ý nghĩa thực tế | Ví dụ bạn sẽ gặp |
+| :--- | :--- | :--- |
+| `/` | Gốc của toàn bộ cây thư mục. | Điểm bắt đầu mọi đường dẫn tuyệt đối. |
+| `/home/<user>` | Thư mục cá nhân của user thường (viết tắt là `~`). | `/home/ubuntu`, chứa code, SSH key cá nhân. |
+| `/root` | Thư mục cá nhân riêng của tài khoản quản trị tối cao `root`. | Khác với `/`, không nên nhầm hai khái niệm này. |
+| `/etc` | Chứa toàn bộ file cấu hình của hệ điều hành và dịch vụ. | `/etc/nginx/nginx.conf`, `/etc/ssh/sshd_config`. |
+| `/var/log` | "Hộp đen" chứa nhật ký hoạt động của server và ứng dụng. | `/var/log/syslog`, `/var/log/nginx/error.log`. |
+| `/usr/bin` | Nơi lưu các lệnh chương trình dành cho người dùng. | `git`, `curl`, `python3`. |
+| `/tmp` | Thư mục chứa file tạm cho mọi user/app. | Lưu file tải tạm khi cài đặt. |
+
+### Đường dẫn Tuyệt đối vs Tương đối
+
+- **Đường dẫn tuyệt đối (Absolute path)**: Luôn bắt đầu bằng dấu `/`. Dù bạn đang đứng ở đâu, `/var/log` luôn chỉ đúng một chỗ.
+- **Đường dẫn tương đối (Relative path)**: Tính từ vị trí bạn đang đứng (`pwd`). Dùng `.` (thư mục hiện tại) và `..` (thư mục cha ngay trên).
+
+## 3. Thực hành từng bước
+
+Hãy mở terminal Ubuntu Lab và gõ lần lượt các nhóm lệnh dưới đây.
+
+### Nhóm 1: Định vị và di chuyển (`pwd`, `ls`, `cd`)
+
+```bash
+pwd
+ls -la
+cd /var/log
+ls -lh
+cd ~
+```
+
+Giải thích tham số:
+- `pwd` (*Print Working Directory*): In ra đường dẫn đầy đủ nơi bạn đang đứng.
+- `ls -la`: `-l` hiển thị dạng bảng chi tiết (quyền, chủ sở hữu, kích thước, ngày sửa); `-a` hiện cả file ẩn có dấu chấm ở đầu (như `.bashrc`).
+- `ls -lh`: `-h` (*human-readable*) đổi kích thước byte sang `KB`, `MB`, `GB` cho dễ đọc.
+- `cd ~`: Quay nhanh về thư mục cá nhân (`/home/<username>`). Dùng `cd -` để quay lại thư mục vừa đứng trước đó.
+
+Output mẫu của `ls -la`:
+
+```text
+total 24
+drwxr-x--- 3 ubuntu ubuntu 4096 Nov 27 08:30 .
+drwxr-xr-x 3 root   root   4096 Nov 27 08:10 ..
+-rw-r--r-- 1 ubuntu ubuntu  220 Mar 31  2024 .bash_logout
+-rw-r--r-- 1 ubuntu ubuntu 3771 Mar 31  2024 .bashrc
+```
+
+### Nhóm 2: Tạo, sao chép, di chuyển và xóa (`mkdir`, `touch`, `cp`, `mv`, `rm`)
+
+Tạo một khu vực thực hành an toàn ngay trong `$HOME`:
+
+```bash
+mkdir -p ~/lab-linux/configs ~/lab-linux/logs
+touch ~/lab-linux/configs/app.conf
+cp ~/lab-linux/configs/app.conf ~/lab-linux/configs/app.conf.bak
+mv ~/lab-linux/configs/app.conf.bak ~/lab-linux/
+ls -R ~/lab-linux
+```
+
+Giải thích tham số:
+- `mkdir -p`: Tạo cả cây thư mục cha nếu chưa tồn tại và không báo lỗi nếu thư mục đã có sẵn.
+- `cp`: Sao chép file (thêm `-r` nếu muốn sao chép cả thư mục).
+- `mv`: Di chuyển file/thư mục hoặc **đổi tên** file.
+- `ls -R`: Liệt kê đệ quy toàn bộ thư mục con bên trong.
+
+### Nhóm 3: Đọc nội dung & theo dõi log (`cat`, `head`, `tail`, `grep`)
+
+Tạo nhanh một file log giả lập để thực hành đọc và lọc lỗi:
+
+```bash
+cat << 'EOF' > ~/lab-linux/logs/app.log
+2026-11-27 08:00:01 INFO  Server started on port 8080
+2026-11-27 08:01:14 INFO  GET /healthz 200 2ms
+2026-11-27 08:02:30 WARN  Slow query detected (420ms)
+2026-11-27 08:03:05 ERROR Connection refused to database 127.0.0.1:5432
+2026-11-27 08:04:10 INFO  Retrying connection...
+EOF
+```
+
+Bây giờ hãy đọc và lọc dữ liệu từ file vừa tạo:
+
+```bash
+tail -n 3 ~/lab-linux/logs/app.log
+grep -ni "error" ~/lab-linux/logs/app.log
+```
+
+Giải thích tham số:
+- `tail -n 3`: Xem 3 dòng cuối cùng (trong thực tế hay dùng `tail -f /var/log/nginx/error.log` để xem log chạy trực tiếp theo thời gian thực).
+- `grep -ni "error"`: `-n` hiện số dòng khớp, `-i` không phân biệt chữ hoa/thường.
+
+Output mẫu:
+
+```text
+2026-11-27 08:02:30 WARN  Slow query detected (420ms)
+2026-11-27 08:03:05 ERROR Connection refused to database 127.0.0.1:5432
+2026-11-27 08:04:10 INFO  Retrying connection...
+4:2026-11-27 08:03:05 ERROR Connection refused to database 127.0.0.1:5432
+```
+
+### Nhóm 4: Tìm kiếm tệp tin (`find`)
+
+Khi quên mất file cấu hình vừa tạo nằm ở đâu trong dự án:
+
+```bash
+find ~/lab-linux -type f -name "*.conf*"
+```
+
+- `-type f`: Chỉ tìm file (bỏ qua thư mục).
+- `-name "*.conf*"`: Tìm tên file khớp mẫu (luôn đặt trong dấu ngoặc kép).
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Linux phân biệt chữ hoa và chữ thường (`Case-sensitive`)**: `App.log` và `app.log` là **2 file hoàn toàn khác nhau**. Gõ sai hoa/thường sẽ gặp `No such file or directory`.
+- **Khoảng trắng trong tên file**: Tránh đặt tên file có dấu cách trên server. Nếu buộc phải thao tác, hãy bọc đường dẫn trong dấu ngoặc kép (`"my file.txt"`).
+- **Lạm dụng `rm -rf` khi chưa kiểm tra đường dẫn**: Linux **không có Thùng rác (Recycle Bin)** trên CLI — lệnh `rm` xóa vĩnh viễn ngay lập tức.
+
+<Aside type="caution" title="Nguyên tắc vàng với lệnh xóa (rm)">
+Trước khi chạy <code>rm -rf</code> trên một thư mục, hãy chạy <code>ls</code> với đúng đường dẫn đó trước hoặc dùng <code>pwd</code> để chắc chắn bạn không gõ nhầm khoảng trắng hay xóa nhầm thư mục hệ thống.
+</Aside>
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Bạn đã nắm được bản đồ thư mục chuẩn của mọi máy chủ Linux và bộ lệnh CLI cốt lõi dùng để di chuyển, tạo file, đọc log và tìm kiếm thông tin.
+
+<LabChecklist
+  id="linux-filesystem-and-cli"
+  title="Checklist thực hành Linux CLI"
+  lang="vi"
+  items={[
+    "Kiểm tra được vị trí hiện tại bằng pwd và liệt kê chi tiết bằng ls -la",
+    "Tạo cây thư mục ~/lab-linux bằng một lệnh mkdir -p duy nhất",
+    "Tạo file ~/lab-linux/logs/app.log và lọc ra dòng chứa ERROR bằng grep -ni",
+    "Tìm lại được các file .conf trong ~/lab-linux bằng lệnh find"
+  ]}
+/>
+
+👉 **Chủ đề sắp tới trong nhóm Linux**: Quản lý User, Group & Phân quyền (`chmod`, `chown`, `sudo`) — đang được biên soạn!

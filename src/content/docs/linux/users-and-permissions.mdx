@@ -1,0 +1,160 @@
+---
+title: "Quản lý User, Group & Phân quyền Linux (chmod, chown, sudo)"
+description: Hiểu cơ chế phân quyền rwx, mã số 755/644/600, đổi chủ sở hữu file và dùng sudo an toàn trên máy chủ Linux.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Beginner"
+  time="20 phút"
+  prerequisites={["Cấu trúc thư mục & CLI cốt lõi"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Hơn một nửa các lỗi kiểu `Permission denied` khi mới chạy web server, viết shell script hay kết nối SSH đều xuất phát từ phân quyền Linux. Mặt khác, nhiều người mới vì muốn "chạy cho lẹ" thường gõ `chmod 777` hoặc chạy mọi thứ bằng tài khoản `root` — điều này cực kỳ nguy hiểm trên môi trường thật vì bất kỳ lỗ hổng nhỏ nào cũng cho phép kẻ tấn công sửa toàn bộ hệ thống.
+
+## 2. Khái niệm cốt lõi
+
+### Tài khoản `root` vs `sudo`
+
+- **`root`** (UID `0`): Tài khoản siêu quản trị có toàn quyền đọc, sửa, xóa mọi thứ trên Linux. Không nên đăng nhập và làm việc hàng ngày trực tiếp bằng `root`.
+- **`sudo`** (*Superuser Do*): Cơ chế cho phép một user thường được ủy quyền chạy tạm thời **một lệnh cụ thể** với quyền quản trị, đồng thời hệ thống ghi lại nhật ký ai đã chạy lệnh gì.
+
+### Cách đọc chuỗi 10 ký tự quyền (`ls -l`)
+
+Mỗi file và thư mục trên Linux đều gắn với 1 **User sở hữu (Owner)**, 1 **Nhóm sở hữu (Group)** và phần còn lại (**Others**).
+
+```mermaid
+flowchart LR
+    STR["- rwx r-x r--"] --> T["Ký tự 1: Loại (- là file, d là thư mục)"]
+    STR --> U["3 ký tự đầu (rwx): Quyền của Owner"]
+    STR --> G["3 ký tự giữa (r-x): Quyền của Group"]
+    STR --> O["3 ký tự cuối (r--): Quyền của Others"]
+```
+
+Ý nghĩa của 3 bit quyền cơ bản và giá trị số (hệ bát phân):
+
+| Ký tự | Giá trị số | Ý nghĩa với **File** | Ý nghĩa với **Thư mục** |
+| :--- | :---: | :--- | :--- |
+| `r` (Read) | **4** | Đọc nội dung file | Liệt kê danh sách file bên trong (`ls`) |
+| `w` (Write) | **2** | Sửa hoặc ghi đè nội dung | Tạo mới, đổi tên hoặc xóa file bên trong |
+| `x` (Execute) | **1** | Chạy file như chương trình/script | Được phép đi vào thư mục đó (`cd`) |
+
+Cộng các giá trị `4 + 2 + 1` cho từng nhóm để ra **mã số 3 chữ số** rất hay dùng:
+
+- `755` (`rwxr-xr-x`): Owner toàn quyền; Group & Others được đọc và thực thi. Chuẩn cho **thư mục** và **script/binary**.
+- `644` (`rw-r--r--`): Owner đọc/ghi; Group & Others chỉ đọc. Chuẩn cho **file cấu hình, HTML, tài liệu**.
+- `600` (`rw-------`): Chỉ Owner đọc/ghi; người khác không được đụng tới. Chuẩn cho **file `.env` chứa mật khẩu** và **SSH Private Key**.
+- `400` (`r--------`): Chỉ Owner được đọc. Hay dùng cho chứng chỉ hoặc private key chỉ đọc.
+
+## 3. Thực hành từng bước
+
+### Bước 1: Kiểm tra danh tính và nhóm hiện tại
+
+```bash
+whoami
+id
+```
+
+Output mẫu:
+
+```text
+ubuntu
+uid=1000(ubuntu) gid=1000(ubuntu) groups=1000(ubuntu),27(sudo)
+```
+
+Nhóm `27(sudo)` (trên Ubuntu/Debian) hoặc `wheel` (trên RHEL/Rocky) cho biết tài khoản `ubuntu` được phép dùng lệnh `sudo`.
+
+### Bước 2: Thực hành phân quyền bằng `chmod`
+
+Tạo một file script nhỏ trong thư mục lab và thử chạy nó:
+
+```bash
+mkdir -p ~/lab-perm
+cat << 'EOF' > ~/lab-perm/hello.sh
+#!/usr/bin/env bash
+echo "Script running as: $(whoami)"
+EOF
+
+ls -l ~/lab-perm/hello.sh
+~/lab-perm/hello.sh
+```
+
+Bạn sẽ thấy lỗi vì file mới tạo thường mang quyền `644` (chưa có bit `x`):
+
+```text
+-rw-r--r-- 1 ubuntu ubuntu 54 Nov 27 09:00 /home/ubuntu/lab-perm/hello.sh
+bash: /home/ubuntu/lab-perm/hello.sh: Permission denied
+```
+
+Bây giờ cấp quyền thực thi bằng ký hiệu `+x` hoặc bằng số `750`:
+
+```bash
+chmod +x ~/lab-perm/hello.sh
+# Hoặc chỉ định rõ: Owner rwx (7), Group r-x (5), Others --- (0)
+chmod 750 ~/lab-perm/hello.sh
+
+ls -l ~/lab-perm/hello.sh
+~/lab-perm/hello.sh
+```
+
+Output mẫu:
+
+```text
+-rwxr-x--- 1 ubuntu ubuntu 54 Nov 27 09:00 /home/ubuntu/lab-perm/hello.sh
+Script running as: ubuntu
+```
+
+### Bước 3: Khóa quyền file nhạy cảm & đổi chủ sở hữu (`chown`)
+
+Giả sử bạn tạo file chứa biến môi trường bí mật:
+
+```bash
+echo "DB_PASSWORD=super_secret" > ~/lab-perm/.env
+chmod 600 ~/lab-perm/.env
+ls -l ~/lab-perm/.env
+```
+
+Khi triển khai web thật (ví dụ tạo user hệ thống hoặc chuyển chủ sở hữu thư mục web cho Nginx):
+
+```bash
+# Tạo user mới kèm thư mục home (ví dụ tạo user deployer)
+sudo adduser --disabled-password --gecos "" deployer
+
+# Đổi Owner và Group cho một file hoặc cả thư mục (-R: đệ quy)
+sudo chown -R deployer:deployer /opt/my-app
+```
+
+> **Lưu ý khi làm lab**: Nếu bạn không muốn giữ user `deployer` sau khi thử nghiệm, hãy xóa sạch bằng `sudo deluser --remove-home deployer`.
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Lạm dụng `chmod -R 777`**: Cho phép *mọi user* trên máy sửa, xóa hoặc chèn mã độc vào file. Không bao giờ dùng `777` trên server production.
+- **Lỗi SSH báo `UNPROTECTED PRIVATE KEY FILE!`**: SSH từ chối dùng private key nếu người khác đọc được nó. Khắc phục ngay bằng `chmod 600 ~/.ssh/id_ed25519`.
+- **Quên cấp quyền `x` cho thư mục**: Nếu một thư mục có quyền `644` (thiếu `x`), user khác thậm chí không thể `cd` vào để đọc file bên trong dù file bên trong là `644`.
+- **Chạy lệnh `sudo` trước lệnh chuyển hướng `>`**: Lệnh `sudo echo "abc" > /etc/file` sẽ báo lỗi *Permission denied* vì dấu `>` do shell hiện tại (không có `sudo`) mở. Cách đúng là:
+  ```bash
+  echo "abc" | sudo tee /etc/file >/dev/null
+  ```
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Phân quyền Linux xoay quanh 3 đối tượng (**Owner – Group – Others**) và 3 quyền (**`r=4, w=2, x=1`**). Ghi nhớ 3 con số `755`, `644`, `600` sẽ giúp bạn giải quyết 90% tình huống vận hành hàng ngày.
+
+<LabChecklist
+  id="linux-users-and-permissions"
+  title="Checklist thực hành Phân quyền Linux"
+  lang="vi"
+  items={[
+    "Kiểm tra được UID và các group của user hiện tại bằng lệnh id",
+    "Tạo file script trong ~/lab-perm và tự xử lý lỗi Permission denied bằng chmod +x hoặc chmod 750",
+    "Khóa quyền file .env về 600 (-rw-------) và hiểu ý nghĩa từng cặp 3 bit rwx"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: [Tiến trình, Tài nguyên & Quản lý dịch vụ với systemd](/linux/processes-and-systemd/)

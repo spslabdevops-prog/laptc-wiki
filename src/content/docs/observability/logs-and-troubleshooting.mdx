@@ -1,0 +1,128 @@
+---
+title: "Đọc Log, Giám sát & Tư duy Xử lý sự cố (Troubleshooting)"
+description: Bộ lệnh kiểm tra sức khỏe server trong 60 giây, phương pháp khoanh vùng sự cố từng lớp từ ngoài vào trong và giới thiệu stack giám sát.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import LessonMeta from '../../../components/LessonMeta.astro';
+import LabChecklist from '../../../components/LabChecklist.astro';
+
+<LessonMeta
+  level="Core"
+  time="25 phút"
+  prerequisites={["Tiến trình, Tài nguyên & Quản lý dịch vụ với systemd", "IP, Subnet (CIDR), Port & Cách DNS hoạt động"]}
+  lang="vi"
+/>
+
+## 1. Tại sao cần biết?
+
+Khi website báo lỗi `502`, người dùng nhắn tin báo *"Web sập rồi!"*, phản xạ tệ nhất của người mới là hoảng loạn và khởi động lại toàn bộ server ngay lập tức (làm mất dấu vết nguyên nhân trong RAM và làm vấn đề tái diễn sau đó vài giờ).
+
+SysAdmin giỏi xử lý sự cố theo một **quy trình khoanh vùng có hệ thống**: đọc tín hiệu từ ngoài vào trong, thu thập bằng chứng từ log và chỉ số tài nguyên trước khi sửa.
+
+## 2. Khái niệm cốt lõi
+
+### Ba trụ cột của Observability (Khả năng quan sát)
+
+1. **Metrics (Chỉ số)**: Các con số đo theo thời gian — % CPU, RAM sử dụng, % ổ đĩa còn trống, số request lỗi `5xx` mỗi giây. (Công cụ phổ biến: **Prometheus + Grafana**, **Netdata**).
+2. **Logs (Nhật ký)**: Ghi lại từng sự kiện chi tiết kèm thời gian — ai truy cập, truy vấn SQL nào lỗi, container nào vừa restart. (Công cụ: **`journalctl`**, `/var/log/`, **Loki**).
+3. **Uptime & Alerts (Cảnh báo chủ động)**: Công cụ bên ngoài gọi vào `/healthz` mỗi 30–60 giây để báo tin qua Telegram/Slack trước khi người dùng phát hiện (ví dụ: **Uptime Kuma**).
+
+### Luồng khoanh vùng sự cố từng lớp (Top-Down)
+
+```mermaid
+flowchart TD
+    ERR["Triệu chứng: Không vào được https://wiki.laptc.cloud"] --> D1{"1. DNS có trỏ đúng IP?"}
+    D1 -->|"Sai / Trống"| F1["Kiểm tra dig + DNS provider"]
+    D1 -->|"Đúng IP"| D2{"2. Port 80/443 có mở & Proxy sống?"}
+    D2 -->|"Timeout / Refused"| F2["Kiểm tra ufw + systemctl/docker ps Proxy"]
+    D2 -->|"Proxy trả 502/504"| D3{"3. Backend App/Container có chạy?"}
+    D3 -->|"Đã tắt / Unhealthy"| F3["Xem docker logs / journalctl của App"]
+    D3 -->|"App đang chạy nhưng lỗi"| D4{"4. Tài nguyên Disk/RAM/DB ổn không?"}
+    D4 -->|"Disk 100% / Hết RAM"| F4["Kiểm tra df -h, free -h, dmesg"]
+```
+
+## 3. Thực hành từng bước
+
+### Bước 1: Bộ 6 lệnh kiểm tra sức khỏe Linux trong 60 giây
+
+Mỗi khi SSH vào một server đang gặp vấn đề, hãy chạy lần lượt 6 lệnh này để nắm toàn cảnh:
+
+```bash
+# 1. Server chạy bao lâu rồi & tải trung bình 1, 5, 15 phút (Load Average)
+uptime
+
+# 2. RAM thực sự còn trống bao nhiêu (xem cột available)
+free -h
+
+# 3. Ổ đĩa có phân vùng nào sắp chạm 100% không?
+df -h
+
+# 4. Kiểm tra các cổng mạng và dịch vụ đang lắng nghe
+sudo ss -tulnp
+
+# 5. Xem log lỗi mức độ Error trở lên trên hệ thống
+sudo journalctl -p err -n 30 --no-pager
+
+# 6. Xem trạng thái các container Docker (nếu dùng Docker)
+docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+```
+
+### Bước 2: Truy tìm thủ phạm làm đầy ổ đĩa (`df -h` vs `du`)
+
+Một trong những nguyên nhân phổ biến nhất khiến database không ghi được hoặc Nginx báo lỗi là **ổ đĩa đầy 100%**. Khi thấy `Use%` trên `df -h` báo `95%–100%`, tìm ngay thư mục nào đang chiếm nhiều dung lượng nhất:
+
+```bash
+# Kiểm tra kích thước tầng 1 của các thư mục trong /var hoặc /opt
+sudo du -h --max-depth=1 /var | sort -hr | head -n 10
+```
+
+Giải thích tham số:
+- `du -h --max-depth=1`: Tính tổng dung lượng từng thư mục con trực tiếp ở dạng `MB/GB`.
+- `sort -hr`: Sắp xếp theo kích thước con người đọc được (`-h`), từ lớn đến nhỏ (`-r`).
+
+### Bước 3: Kiểm tra lỗi OOM Killer (Hết RAM bị hệ điều hành giết tiến trình)
+
+Nếu một container hoặc dịch vụ bỗng dưng tự tắt không rõ lý do trong log app, hãy kiểm tra xem Linux Kernel có vừa kích hoạt **OOM Killer** (*Out Of Memory*) để bảo vệ hệ thống không:
+
+```bash
+sudo dmesg -T | grep -i -E "oom|killed process" | tail -n 10
+```
+
+### Bước 4: Đọc log Docker Container đúng cách
+
+```bash
+# Xem 100 dòng cuối kèm mốc thời gian (-t)
+docker logs --tail 100 -t wiki_app
+
+# Lọc log trong 15 phút gần nhất và tìm chữ error
+docker logs --since 15m mystack_web 2>&1 | grep -i "error"
+```
+
+## 4. Lỗi thường gặp (Common Pitfalls)
+
+- **Xóa file log đang mở bằng `rm` nhưng `df -h` vẫn báo đầy 100%**: Khi một tiến trình (như Nginx/App) vẫn đang giữ file descriptor tới file log lớn đó, Linux chưa giải phóng dung lượng đĩa cho tới khi bạn `reload`/`restart` tiến trình đó hoặc làm rỗng file bằng `truncate -s 0 /path/to/huge.log`.
+- **Nhìn nhầm chỉ số `Load Average` trong `uptime`**: Trên máy 4 CPU cores, Load Average `3.5` là bình thường (~87% công suất), nhưng trên máy 1 CPU core thì đó là quá tải nghẽn hàng đợi!
+- **Chỉ xem log ứng dụng mà quên xem log Reverse Proxy**: Khi app không nhận được request nào, nguyên nhân thường nằm ở tầng Proxy (Caddy/Nginx) hoặc Firewall trước đó.
+
+<Aside type="tip" title="Thiết lập cảnh báo sớm với Uptime Kuma">
+Chỉ cần thêm một container nhẹ <code>louislam/uptime-kuma</code> trỏ tới endpoint <code>/healthz</code> và gắn thông báo Telegram, bạn sẽ biết ngay trong vòng 60 giây nếu website hoặc chứng chỉ SSL gặp trục trặc.
+</Aside>
+
+## 5. Tóm tắt & Bước tiếp theo
+
+Xử lý sự cố hiệu quả dựa trên dữ liệu thực tế: kiểm tra từ DNS/Mạng -> Proxy -> App Log -> Tài nguyên `df -h` / `free -h` / `dmesg` thay vì đoán mò.
+
+<LabChecklist
+  id="observability-logs-and-troubleshooting"
+  title="Checklist thực hành Giám sát & Troubleshooting"
+  lang="vi"
+  items={[
+    "Nhớ bộ 6 lệnh kiểm tra nhanh trong 60 giây (uptime, free -h, df -h, ss, journalctl, docker ps)",
+    "Biết dùng du -h --max-depth=1 | sort -hr để tìm thư mục chiếm đầy ổ đĩa",
+    "Biết kiểm tra dấu hiệu hết RAM (OOM Killer) bằng dmesg -T",
+    "Hiểu trình tự khoanh vùng sự cố từ DNS -> Firewall -> Reverse Proxy -> App -> Disk/DB"
+  ]}
+/>
+
+👉 **Bước tiếp theo**: Chuyển sang [Module 08: Checklist 15 phút bảo vệ VPS Linux mới](/security/server-hardening-basics/)
